@@ -119,6 +119,29 @@ int main(int argc, char** argv)
         CHECK(!ParseLatestRelease(Release("v0.3.0-rc1", asset.toLatin1().constData()),
                                   &why), "rc tag refused");
     }
+    /* The notes link is only kept when it is a github.com https page. */
+    {
+        QString why;
+        const QString asset = QStringLiteral(
+            R"({"name":"OpenRGB2-0.2.0-win64.zip","browser_download_url":"https://e/z.zip","size":5,"digest":"%1"})")
+            .arg(QString::fromLatin1(kDigest));
+        QByteArray json = Release("v0.2.0", asset.toLatin1().constData());
+        json.replace("https://github.com/x/y/releases/tag/v0.2.0",
+                     "file:///C:/Windows/System32/calc.exe");
+        const auto info = ParseLatestRelease(json, &why);
+        CHECK(info.has_value(), "odd notes url does not block the release");
+        CHECK(info && info->notesUrl.isEmpty(), "non-github notes url dropped");
+    }
+    /* The asset name becomes a file name: no path pieces. */
+    {
+        QString why;
+        const QString asset = QStringLiteral(
+            R"({"name":"..\\..\\evil-win64.zip","browser_download_url":"https://e/z.zip","size":5,"digest":"%1"})")
+            .arg(QString::fromLatin1(kDigest));
+        CHECK(!ParseLatestRelease(Release("v0.2.0", asset.toLatin1().constData()),
+                                  &why), "path-like asset name refused");
+    }
+
     /* Not JSON at all (e.g. a proxy error page). */
     {
         QString why;

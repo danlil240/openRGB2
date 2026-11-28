@@ -8,6 +8,8 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QSettings>
 
 #ifdef Q_OS_WIN
@@ -367,6 +369,44 @@ UpdateController::ElevatedScriptLauncher(const QString& installDir)
 #ifdef Q_OS_WIN
     return [installDir, script](const QString& zip, const QString& sha,
                                 QString* error) -> bool {
+        /* Already elevated (the managed stack): no UAC step needed —
+           start the system PowerShell directly with the sanitised
+           environment (no CLR profiler hooks, system PSModulePath),
+           the same policy as every other PowerShell child. */
+        if(launch::ProcessIsElevated())
+        {
+            QProcess ps;
+            launch::PrepareHiddenPowerShell(ps);
+            ps.setArguments({QStringLiteral("-NoProfile"),
+                QStringLiteral("-NonInteractive"),
+                QStringLiteral("-ExecutionPolicy"), QStringLiteral("Bypass"),
+                QStringLiteral("-File"), QDir::toNativeSeparators(script),
+                QStringLiteral("-ZipPath"), QDir::toNativeSeparators(zip),
+                QStringLiteral("-Sha256"), sha,
+                QStringLiteral("-InstallDir"),
+                QDir::toNativeSeparators(installDir)});
+            ps.setWorkingDirectory(installDir);
+            if(!ps.startDetached())
+            {
+                if(error)
+                    *error = QObject::tr("could not start the installer");
+                return false;
+            }
+            return true;
+        }
+        /* Not elevated: ShellExecuteEx "runas" hands this process's
+           environment to the elevated child, so scrub it here first
+           (harmless for a medium-integrity UI). */
+        const QProcessEnvironment clean = launch::SanitizedChildEnvironment();
+        const QProcessEnvironment now = QProcessEnvironment::systemEnvironment();
+        for(const QString& key : now.keys())
+        {
+            if(!clean.contains(key))
+                qunsetenv(key.toLocal8Bit().constData());
+            else if(clean.value(key) != now.value(key))
+                qputenv(key.toLocal8Bit().constData(),
+                        clean.value(key).toLocal8Bit());
+        }
         auto quoted = [](const QString& p) {
             return QLatin1Char('"') + QDir::toNativeSeparators(p)
                    + QLatin1Char('"');

@@ -54,27 +54,33 @@ https://api.github.com/repos/danlil240/openRGB2/releases/latest`
 (`sha256:…`). Newer = numeric semver compare against
 `OPENRGB2_VERSION`. Auto-check toggle persisted in `UiSettings`
 (default on). States: idle / checking / upToDate / available /
-downloading (progress) / ready / installing / error. Download goes to
-`%LOCALAPPDATA%\OpenRGB2\updates\`, hashed while writing, rejected on
-size or SHA-256 mismatch. API URL is injectable so tests use `file://`.
+downloading (progress) / ready / installing / error. An elevated UI
+downloads into `<InstallDir>.updates\` (admin-only sibling of the
+install — a per-user folder could be redirected under an admin
+writer); a non-elevated one into `%LOCALAPPDATA%\OpenRGB2\OpenRGB2\updates\`.
+Hashed while writing, rejected on size or SHA-256 mismatch. API URL is
+injectable so tests use `file://`; the env override is honoured only
+by an unmanaged, non-elevated UI.
 
-**Install hand-off.** The UI launches, via `ShellExecuteEx runas`,
-system PowerShell running the INSTALLED `scripts\apply-update.ps1`
-(admin-only after hardening) with `-ZipPath -Sha256 -InstallDir`.
-The helper:
-1. copies the zip into `<InstallDir>.download\` (sibling under
-   `%ProgramFiles%`, admin-only by inheritance) and re-verifies the
-   SHA-256 on that copy — closes the swap-after-check window;
+**Install hand-off.** An elevated UI starts the system PowerShell
+directly with the sanitised child environment (no CLR profiler vars,
+system PSModulePath); a non-elevated one scrubs its own environment
+and uses `ShellExecuteEx runas`. Either way it runs the INSTALLED
+`scripts\apply-update.ps1` (admin-only after hardening) with
+`-ZipPath -Sha256 -InstallDir`. The helper:
+1. copies the zip into `<InstallDir>.updates\staging\` and re-verifies
+   the SHA-256 on that copy — closes the swap-after-check window;
 2. extracts there, finds the package root (the dir with
    `manifest.json`);
-3. stops the stack with the install's `stop-openrgb2.ps1 -Force`;
-4. runs the NEW package's `update-openrgb2.ps1 -PackageDir -InstallDir
-   -UserSid <invoking user>` (manifest verify, state preserved,
-   `.previous` rollback, ACL hardening);
-5. starts `openrgb2-ui.exe` again; deletes the staging dir; logs to
-   `state\apply-update.log`.
-On failure the UI is restarted on whatever is installed and the log
-names the failure; `rollback-openrgb2.ps1` stays the manual escape.
+3. waits for the UI to exit, stops the stack with the install's
+   `stop-openrgb2.ps1 -Force`;
+4. runs the NEW package's `update-openrgb2.ps1 -PackageDir
+   -InstallDir` (manifest verify, state preserved, `.previous`
+   rollback, ACL hardening; `-UserSid` resolves from the folder ACL);
+   if it fails part-way (marker left) the package's
+   `rollback-openrgb2.ps1` runs;
+5. waits for the old UI to be gone, starts `openrgb2-ui.exe` again,
+   deletes the staging dir; logs to `<InstallDir>.updates\apply-update.log`.
 
 **UI.** Settings "Updates" card: current version, status line, Check
 now, Install vX.Y.Z (with release-notes link), auto-check checkbox.

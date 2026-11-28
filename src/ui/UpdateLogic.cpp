@@ -47,7 +47,13 @@ std::optional<ReleaseInfo> ParseLatestRelease(const QByteArray& json,
         return refuse(QStringLiteral("release tag '%1' is not vX.Y.Z")
                           .arg(info.tag));
     info.version  = *version;
-    info.notesUrl = obj.value(QStringLiteral("html_url")).toString();
+    /* Opened with the shell from a possibly elevated UI: only ever a
+       github.com https page. */
+    const QString notes = obj.value(QStringLiteral("html_url")).toString();
+    if(notes.startsWith(QStringLiteral("https://github.com/")))
+        info.notesUrl = notes;
+    static const QRegularExpression safe_name(
+        QStringLiteral("^[A-Za-z0-9._-]+-win64\\.zip$"));
 
     static const QRegularExpression hex(QStringLiteral("^[0-9a-f]{64}$"));
     const QJsonArray assets = obj.value(QStringLiteral("assets")).toArray();
@@ -57,6 +63,10 @@ std::optional<ReleaseInfo> ParseLatestRelease(const QByteArray& json,
         const QString name = a.value(QStringLiteral("name")).toString();
         if(!name.endsWith(QStringLiteral("-win64.zip"), Qt::CaseInsensitive))
             continue;
+        /* Used as a file name in the download folder. */
+        if(!safe_name.match(name).hasMatch() || name.startsWith(QLatin1Char('.')))
+            return refuse(QStringLiteral("package name '%1' is not a plain file name")
+                              .arg(name));
         const QUrl url(a.value(QStringLiteral("browser_download_url")).toString());
         const bool scheme_ok = url.scheme() == QStringLiteral("https")
             || (allowFileUrls && url.isLocalFile());

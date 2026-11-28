@@ -73,7 +73,8 @@ if($NoPush) {
     Write-Host "  -NoPush: push later with  git push origin main $tag"
     exit 0
 }
-Invoke-Git push --quiet origin main
-Invoke-Git push --quiet origin $tag
+# Atomic: either main and the tag both land, or neither does (a
+# half-push would leave the bump on main with no tag to build).
+Invoke-Git push --quiet --atomic origin main $tag
 Write-Host "  pushed. GitHub Actions is building the release:"
 Write-Host "    gh run watch   (or https://github.com/danlil240/openRGB2/actions)"

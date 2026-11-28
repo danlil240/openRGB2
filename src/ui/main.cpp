@@ -486,23 +486,31 @@ int main(int argc, char** argv)
         QCoreApplication::applicationDirPath());
     /* In-app update check against this repo's GitHub releases:
        offers a newer vX.Y.Z and, for the packaged (managed) app,
-       installs it through scriptspply-update.ps1. A NON-elevated
-       UI may point it at a local test feed (OPENRGB2_UPDATE_API);
-       an elevated one never honours that user-controlled var. */
+       installs it through scripts\apply-update.ps1. Only an
+       unmanaged, NON-elevated UI may point it at a local test
+       feed (OPENRGB2_UPDATE_API): that var is user-controlled. */
+    const bool ui_elevated = openrgb2::ui::launch::ProcessIsElevated();
     QUrl update_api(QStringLiteral(
         "https://api.github.com/repos/danlil240/openRGB2/releases/latest"));
-    if(!openrgb2::ui::launch::ProcessIsElevated())
+    if(!ui_elevated && !managed)
     {
         const QString feed = qEnvironmentVariable("OPENRGB2_UPDATE_API");
         if(!feed.isEmpty())
             update_api = QUrl(feed);
     }
+    /* An elevated UI downloads into <install>.updates, a sibling of
+       the install (admin-only under %ProgramFiles%): never into a
+       per-user folder the user can redirect under an admin writer.
+       apply-update.ps1 stages and logs in the same folder. */
+    const QString update_dir = (managed && ui_elevated)
+        ? QDir::cleanPath(QCoreApplication::applicationDirPath())
+              + QStringLiteral(".updates")
+        : QDir(QStandardPaths::writableLocation(
+                   QStandardPaths::AppLocalDataLocation))
+              .filePath(QStringLiteral("updates"));
     QSettings update_settings;
     openrgb2::ui::UpdateController updater(
-        QStringLiteral(OPENRGB2_VERSION), update_api,
-        QDir(QStandardPaths::writableLocation(
-                 QStandardPaths::AppLocalDataLocation))
-            .filePath(QStringLiteral("updates")));
+        QStringLiteral(OPENRGB2_VERSION), update_api, update_dir);
     updater.setSettings(&update_settings);
     if(managed)
         updater.setLauncher(

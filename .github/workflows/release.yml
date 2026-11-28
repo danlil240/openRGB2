@@ -162,11 +162,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $zip = '${{ steps.zip.outputs.zip }}'
+          # Only the highest vX.Y.Z may become "Latest": installed apps
+          # read /releases/latest, so rebuilding an older tag must not
+          # take that over (they would never see the newest release).
+          $tags = git ls-remote --tags origin 'v*' |
+            ForEach-Object { ($_ -split "`t")[1] -replace '^refs/tags/','' -replace '\^\{\}$','' } |
+            Where-Object { $_ -match '^v\d+\.\d+\.\d+$' } | Sort-Object -Unique
+          $highest = $tags | Sort-Object { [version]($_.Substring(1)) } | Select-Object -Last 1
+          $latest = if($highest -eq $env:TAG) { 'true' } else { 'false' }
+          Write-Host "highest tag: $highest -> --latest=$latest"
           gh release view $env:TAG *> $null
           if($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG $zip --clobber
           } else {
-            gh release create $env:TAG $zip --verify-tag `
+            gh release create $env:TAG $zip --verify-tag "--latest=$latest" `
               --title "OpenRGB2 ${{ steps.version.outputs.version }}" `
               --generate-notes
           }
