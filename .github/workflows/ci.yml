@@ -233,14 +233,19 @@ jobs:
           path: ${{ env.BACKEND_DIR }}
           key: ${{ steps.backend_cache.outputs.cache-primary-key }}
 
+      # Windows PowerShell (5.1) shell: these steps start powershell.exe
+      # children, which under pwsh inherit PowerShell 7's PSModulePath
+      # and fail to load their own core modules (see release.yml).
       - name: CTest packaging
         id: test_packaging
+        shell: powershell
         run: >
           ctest --test-dir build -C Release --output-on-failure
           -L "^packaging$"
 
       - name: Stage the release (unsigned)
         if: ${{ !cancelled() }}
+        shell: powershell
         run: >
           powershell -NoProfile -ExecutionPolicy Bypass
           -File packaging/windows/stage-release.ps1 -BuildDir build

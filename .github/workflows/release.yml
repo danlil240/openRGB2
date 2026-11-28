@@ -133,12 +133,19 @@ jobs:
           path: ${{ env.BACKEND_DIR }}
           key: ${{ steps.backend_cache.outputs.cache-primary-key }}
 
+      # Windows PowerShell (5.1) shell for every step that starts
+      # powershell.exe children (the packaging suites, stage-release):
+      # under pwsh they inherit PowerShell 7's PSModulePath, and 5.1
+      # then loads 7's core modules from C:\Program Files\PowerShell\7
+      # and fails ("Get-FileHash is not recognized").
       - name: CTest (core, engine, sdk, backend, ui, packaging)
+        shell: powershell
         run: >
           ctest --test-dir build -C Release --output-on-failure -j 4
           -L "^(core|engine|sdk|backend|ui|packaging)$"
 
       - name: Stage the release (unsigned)
+        shell: powershell
         run: >
           powershell -NoProfile -ExecutionPolicy Bypass
           -File packaging/windows/stage-release.ps1 -BuildDir build
