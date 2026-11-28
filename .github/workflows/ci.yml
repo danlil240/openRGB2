@@ -161,6 +161,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The runner's %TEMP% is an 8.3 short path (C:\Users\RUNNER~1);
+      # the packaging suites compare fixture paths under it with the
+      # long form the scripts report. Same folder, long spelling.
+      - name: Use a long-form TEMP
+        run: |
+          $long = Join-Path $env:USERPROFILE 'AppData\Local\Temp'
+          if($long -match '~') { throw "USERPROFILE is short-form too: $long" }
+          if(-not (Test-Path $long)) { throw "no $long" }
+          "TEMP=$long" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "TMP=$long"  | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       - name: Install Qt ${{ env.QT_VERSION }} (${{ env.QT_ARCH }}, cached)
         uses: jurplel/install-qt-action@v4
         with:
@@ -236,14 +247,9 @@ jobs:
       # Windows PowerShell (5.1) shell: these steps start powershell.exe
       # children, which under pwsh inherit PowerShell 7's PSModulePath
       # and fail to load their own core modules (see release.yml).
-      # TEMP/TMP: the runner's %TEMP% is an 8.3 short path, which the
-      # packaging suites compare with long-form paths.
       - name: CTest packaging
         id: test_packaging
         shell: powershell
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: >
           ctest --test-dir build -C Release --output-on-failure
           -L "^packaging$"
@@ -251,9 +257,6 @@ jobs:
       - name: Stage the release (unsigned)
         if: ${{ !cancelled() }}
         shell: powershell
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
         run: >
           powershell -NoProfile -ExecutionPolicy Bypass
           -File packaging/windows/stage-release.ps1 -BuildDir build

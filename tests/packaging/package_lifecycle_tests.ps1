@@ -1085,7 +1085,15 @@ Check ($spec.DumpFolder.Kind -eq "ExpandString" -and
 Check ($spec.DumpCount.Kind -eq "DWord" -and $spec.DumpCount.Value -eq 5) "DumpCount = 5"
 Check ($spec.DumpType.Value -eq 0 -and $spec.CustomDumpFlags.Value -eq 0x1040) `
       "custom dump: ThreadInfo | IndirectlyReferencedMemory (engine parity)"
-Check ($script:FakeRegSets -eq 0) "no update so far wrote WER keys (non-elevated runs never do)"
+# Only a non-elevated host can promise this: an elevated run of the
+# suite (a CI runner) legitimately writes the keys -- into the fake.
+$suitePrincipal = New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())
+$suiteElevated = $suitePrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if(-not $suiteElevated) {
+    Check ($script:FakeRegSets -eq 0) "no update so far wrote WER keys (non-elevated runs never do)"
+} else {
+    Write-Host "  SKIP no-WER-writes check (suite runs elevated)"
+}
 
 $instW = Join-Path $TestRoot "install-wer"
 New-FakeTree $instW "1.0.0" "W1" (Join-Path $Sys32 "notepad.exe") (Join-Path $Sys32 "notepad.exe")
