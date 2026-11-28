@@ -236,9 +236,14 @@ jobs:
       # Windows PowerShell (5.1) shell: these steps start powershell.exe
       # children, which under pwsh inherit PowerShell 7's PSModulePath
       # and fail to load their own core modules (see release.yml).
+      # TEMP/TMP: the runner's %TEMP% is an 8.3 short path, which the
+      # packaging suites compare with long-form paths.
       - name: CTest packaging
         id: test_packaging
         shell: powershell
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: >
           ctest --test-dir build -C Release --output-on-failure
           -L "^packaging$"
@@ -246,6 +251,9 @@ jobs:
       - name: Stage the release (unsigned)
         if: ${{ !cancelled() }}
         shell: powershell
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: >
           powershell -NoProfile -ExecutionPolicy Bypass
           -File packaging/windows/stage-release.ps1 -BuildDir build

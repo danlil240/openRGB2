@@ -138,14 +138,23 @@ jobs:
       # under pwsh they inherit PowerShell 7's PSModulePath, and 5.1
       # then loads 7's core modules from C:\Program Files\PowerShell\7
       # and fails ("Get-FileHash is not recognized").
+      # Also: the runner's %TEMP% is an 8.3 short path
+      # (C:\Users\RUNNER~1), which the packaging suites compare with
+      # long-form paths -- give them the runner's long-path temp dir.
       - name: CTest (core, engine, sdk, backend, ui, packaging)
         shell: powershell
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: >
           ctest --test-dir build -C Release --output-on-failure -j 4
           -L "^(core|engine|sdk|backend|ui|packaging)$"
 
       - name: Stage the release (unsigned)
         shell: powershell
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: >
           powershell -NoProfile -ExecutionPolicy Bypass
           -File packaging/windows/stage-release.ps1 -BuildDir build
