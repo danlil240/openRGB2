@@ -461,9 +461,10 @@ Rectangle {
                 /* sceneChanged fires per mouse move during a gesture
                    preview; emitter positions are in the object's
                    LOCAL frame, so a transform-only change leaves
-                   them identical. Reassigning emitterPos (the
-                   Repeater3D model) recreates every emitter Model —
-                   only do it when the layout really changed. */
+                   them identical. Reassigning emitterPos rebuilds
+                   every instance table that draws this object's
+                   LEDs — only do it when the layout really
+                   changed. */
                 function sameLayout(a, b) {
                     if (a.length !== b.length)
                         return false
@@ -583,48 +584,64 @@ Rectangle {
                     }
                 }
 
-                // Emitter dots (local frame — inherits node transform)
-                Repeater3D {
-                    model: objNode.emitterPos
-                    delegate: Node {
-                        required property var modelData
-
-                        // Visible dot — not pickable itself (too
-                        // small); the proxy below handles picking.
-                        Model {
-                            source: "#Sphere"
-                            position: Qt.vector3d(modelData.x, modelData.y, modelData.z)
-                            /* Paint tool = LED mapping mode: enlarged
-                               address markers (spec §3). */
-                            property real d: root.emitterSize(objNode.oGeom)
-                                             * (selCtl.tool === 2 ? 1.6 : 1.0) / 100
-                            scale: Qt.vector3d(d, d, d)
-                            materials: PrincipledMaterial {
-                                lighting: PrincipledMaterial.NoLighting
-                                property color c: (modelData.i < objNode.emitterColors.length)
-                                                  ? objNode.emitterColors[modelData.i] : "#000000"
-                                baseColor: (objNode.oBound === "ok" || objNode.oBound === "none")
-                                           ? c : Qt.darker(c, 2.5)
-                            }
+                /* Emitter dots (local frame — inherits node
+                   transform). ONE instanced Model per object, not a
+                   Model per LED: the instance color multiplies the
+                   white base, so each dot shows its emitter color. */
+                Model {
+                    objectName: "emitDots|" + objNode.oId
+                    visible: objNode.emitterPos.length > 0
+                    source: "#Sphere"
+                    instancing: Dev.EmitterInstances {
+                        emitters: objNode.emitterPos
+                        colors: objNode.emitterColors
+                        dimmed: !(objNode.oBound === "ok"
+                                  || objNode.oBound === "none")
+                        /* Paint tool = LED mapping mode: enlarged
+                           address markers (spec §3). */
+                        entryScale: {
+                            var d = root.emitterSize(objNode.oGeom)
+                                    * (selCtl.tool === 2 ? 1.6 : 1.0) / 100
+                            return Qt.vector3d(d, d, d)
                         }
+                    }
+                    materials: PrincipledMaterial {
+                        lighting: PrincipledMaterial.NoLighting
+                        baseColor: "white"
+                    }
+                }
 
-                        // Invisible pick proxy ~2.6x the dot so LEDs
-                        // are actually hittable with a mouse.
-                        Model {
-                            objectName: "emit|" + objNode.oId + "|" + modelData.i
-                            pickable: true
-                            source: "#Sphere"
-                            position: Qt.vector3d(modelData.x, modelData.y, modelData.z)
-                            property real pd: root.emitterSize(objNode.oGeom) * 2.6 / 100
-                            scale: Qt.vector3d(pd, pd, pd)
-                            castsShadows: false
-                            materials: PrincipledMaterial {
-                                lighting: PrincipledMaterial.NoLighting
-                                baseColor: "#00000000"
-                                opacity: 0.0
-                                depthDrawMode: PrincipledMaterial.NeverDepthDraw
-                            }
+                /* Invisible pick targets ~2.6x the dot so LEDs are
+                   actually hittable with a mouse — also one
+                   instanced Model. A hit reports instanceIndex;
+                   nameForInstance() turns it into the
+                   "emit|<object>|<emitter>" name the selection
+                   router consumes. */
+                Model {
+                    id: emitPick
+                    objectName: "emitPick|" + objNode.oId
+                    visible: objNode.emitterPos.length > 0
+                    pickable: true
+                    source: "#Sphere"
+                    castsShadows: false
+                    instancing: Dev.EmitterInstances {
+                        id: emitPickInst
+                        emitters: objNode.emitterPos
+                        entryScale: {
+                            var pd = root.emitterSize(objNode.oGeom) * 2.6 / 100
+                            return Qt.vector3d(pd, pd, pd)
                         }
+                    }
+                    function nameForInstance(k) {
+                        var e = emitPickInst.emitterAt(k)
+                        return e ? ("emit|" + objNode.oId + "|" + e.i)
+                                 : ("obj|" + objNode.oId)
+                    }
+                    materials: PrincipledMaterial {
+                        lighting: PrincipledMaterial.NoLighting
+                        baseColor: "#00000000"
+                        opacity: 0.0
+                        depthDrawMode: PrincipledMaterial.NeverDepthDraw
                     }
                 }
 
@@ -942,11 +959,18 @@ Rectangle {
     Connections {
         target: Qt.application
         function onStateChanged() {
-            if (Qt.application.state !== Qt.ApplicationActive) {
-                selCtl.spaceDown = false
-                selCtl.cancel()
-            }
+            if (Qt.application.state !== Qt.ApplicationActive)
+                root.releaseInput()
         }
+    }
+
+    /* Drop any live input state: Escape semantics for a running
+       gesture (transform restored, deferred camera pose saved) and
+       no sticky Space-pan. Called on app deactivation and by the
+       Layout page right before it unloads this viewport. */
+    function releaseInput() {
+        selCtl.spaceDown = false
+        selCtl.cancel()
     }
 
     Component.onCompleted: {

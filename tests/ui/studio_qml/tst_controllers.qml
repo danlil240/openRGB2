@@ -221,6 +221,50 @@ TestCase {
         compare(paints[1], "paint:kbd|5")
     }
 
+    /* Instanced pick targets: the hit model names the instance via
+       nameForInstance(instanceIndex); the router must use that,
+       not the model's own objectName. */
+    function instancedPick(objectId, emitterIds, index) {
+        return { objectHit: {
+                     objectName: "emitPick|" + objectId,
+                     nameForInstance: function(k) {
+                         return "emit|" + objectId + "|" + emitterIds[k]
+                     } },
+                 instanceIndex: index,
+                 scenePosition: Qt.vector3d(0.1, 0.02, 0.2) }
+    }
+
+    function test_hit_name_of_instanced_pick() {
+        compare(sel.hitNameOf(null), "")
+        compare(sel.hitNameOf({ objectHit: null }), "")
+        compare(sel.hitNameOf(objPick("obj|kbd")), "obj|kbd")
+        compare(sel.hitNameOf(instancedPick("kbd", [7, 9, 11], 1)),
+                "emit|kbd|9")
+    }
+
+    function test_paint_drag_through_instanced_targets() {
+        sel.tool = 2
+        sel.beginPressAt(100, 100, Qt.LeftButton, 0,
+                         "emit|kbd|3", Qt.vector3d(0, 0.02, 0.2))
+        compare(sel.gesture, 6)
+        viewStub.nextPick = instancedPick("kbd", [3, 4, 5], 2)
+        sel.dragTo(120, 100, 0)
+        sel.endGesture(120, 100, Qt.LeftButton, 0)
+        var paints = logged(edStub.log, "paint:")
+        compare(paints.length, 2)
+        compare(paints[1], "paint:kbd|5")
+    }
+
+    /* A real press through view3d.pick resolves an instanced hit
+       to the emitter name before routing. */
+    function test_press_resolves_instanced_hit() {
+        sel.tool = 2
+        viewStub.nextPick = instancedPick("kbd", [0, 1, 2, 3], 3)
+        sel.press(100, 100, Qt.LeftButton, 0)
+        compare(sel.pressHit, "emit|kbd|3")
+        sel.endGesture(100, 100, Qt.LeftButton, 0)
+    }
+
     /* Baseline: Ctrl + left drag on a device moves it — plain
        drags orbit now, so the transform needs the modifier. */
     function test_move_drag_moves() {

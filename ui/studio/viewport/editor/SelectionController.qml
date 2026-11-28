@@ -153,6 +153,19 @@ Item {
         return ""
     }
 
+    /* Hit name for a pick result. An instanced model (the per-
+       object emitter pick targets) names the instance it was hit
+       through nameForInstance(instanceIndex) -> "emit|<obj>|<i>";
+       plain models answer with their objectName. */
+    function hitNameOf(r) {
+        if (!r || !r.objectHit)
+            return ""
+        var h = r.objectHit
+        if (typeof h.nameForInstance === "function")
+            return h.nameForInstance(r.instanceIndex)
+        return h.objectName
+    }
+
     function instOf(objectId) {
         var s = objectId.indexOf("/")
         return s < 0 ? objectId : objectId.substring(0, s)
@@ -184,7 +197,7 @@ Item {
         if (view3d) {
             var r = view3d.pick(x, y)
             if (r && r.objectHit) {
-                name = r.objectHit.objectName
+                name = hitNameOf(r)
                 pt   = pickPos(r)
             }
         }
@@ -330,10 +343,9 @@ Item {
         }
         if (gesture === gPaint) {
             if (view3d) {
-                var rp = view3d.pick(x, y)
-                if (rp && rp.objectHit
-                    && rp.objectHit.objectName.indexOf("emit|") === 0)
-                    paintHit(rp.objectHit.objectName)
+                var hn = hitNameOf(view3d.pick(x, y))
+                if (hn.indexOf("emit|") === 0)
+                    paintHit(hn)
             }
             return
         }

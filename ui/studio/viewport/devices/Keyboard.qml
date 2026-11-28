@@ -19,6 +19,7 @@
 \*---------------------------------------------------------*/
 import QtQuick
 import QtQuick3D
+import "../materials" as Mats
 
 Node {
     id: body
@@ -29,11 +30,6 @@ Node {
     readonly property real bz: ctx ? ctx.oBz : 0
     readonly property string pickName: ctx ? ("obj|" + ctx.oId) : ""
     readonly property bool pickOn: ctx !== null && ctx.ghostBody !== true
-
-    function capColor(i) {
-        var cs = ctx ? ctx.emitterColors : null
-        return (cs && i < cs.length) ? cs[i] : "#000000"
-    }
 
     /* Chassis slab — full footprint, lower 60% of the body height. */
     Model {
@@ -69,26 +65,30 @@ Node {
        construction. Standard 19 mm pitch reads as ~16.5 mm caps
        with a visible grid gap. Cap tops sit below the dot plane
        (dots at by/2 + ~1 mm) so the shared emitter dots are never
-       sealed inside the geometry. */
-    Repeater3D {
-        model: body.ctx ? body.ctx.emitterPos : []
-        delegate: Model {
-            required property var modelData
-            objectName: body.pickName
-            pickable: body.pickOn
-            source: "#Cube"
+       sealed inside the geometry. All caps are ONE instanced
+       Model; the key's LED color drives the emissive term. */
+    Model {
+        objectName: body.pickName
+        pickable: body.pickOn
+        visible: body.ctx !== null && body.ctx.emitterPos.length > 0
+        source: "#Cube"
+        instancing: EmitterInstances {
+            emitters: body.ctx ? body.ctx.emitterPos : []
+            colors: body.ctx ? body.ctx.emitterColors : null
             /* 4 mm tall cap, top ~1.5 mm below the emitter dot. */
-            position: Qt.vector3d(modelData.x, modelData.y - 0.0046,
-                                  modelData.z)
-            scale: Qt.vector3d(0.0165 / 100, 0.0035 / 100, 0.0165 / 100)
-            materials: PrincipledMaterial {
-                baseColor: "#2e2e38"
-                metalness: 0.05
-                roughness: 0.5
-                property color ec: body.capColor(modelData.i)
-                emissiveFactor: Qt.rgba(ec.r * 0.45, ec.g * 0.45,
-                                        ec.b * 0.45, 1.0)
-            }
+            offset: Qt.vector3d(0, -0.0046, 0)
+            entryScale: Qt.vector3d(0.0165 / 100, 0.0035 / 100,
+                                    0.0165 / 100)
+        }
+        materials: Mats.LedInstanceMaterial {
+            baseTint: "#2e2e38"
+            metalnessValue: 0.05
+            roughnessValue: 0.5
+            /* The per-LED PrincipledMaterial this replaces bound a color to
+               the vector3d emissiveFactor, which Qt left at (0,0,0) - these
+               parts never glowed. 0 keeps that shipped look; raise it to
+               light the part in its LED color. */
+            emissiveScale: 0.0
         }
     }
 }

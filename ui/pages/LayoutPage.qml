@@ -78,6 +78,24 @@ Item {
     property var viewport3d: null
     property bool viewportLoadFailed: false
 
+    /* The shell binds this to "Layout is the current view"; a page
+       created on its own (tests) stays active. Pages are created
+       eagerly, so without this gate the 3D viewport loaded at
+       startup and kept its render data (~470 MB on a 400-LED
+       rig) after the user left Layout.
+       viewportWanted trails pageActive: on leave the live gesture
+       is cancelled/flushed BEFORE the Loader tears the viewport
+       down (Escape semantics, deferred camera pose persisted).
+       The initial binding covers creation, when no change
+       handler runs. */
+    property bool pageActive: true
+    property bool viewportWanted: pageActive
+    onPageActiveChanged: {
+        if(!pageActive && root.viewport3d)
+            root.viewport3d.releaseInput();
+        viewportWanted = pageActive;
+    }
+
     function setShow3d(on) {
         if(typeof uiPrefs !== "undefined")
             uiPrefs.layoutShow3d = on;
@@ -650,6 +668,7 @@ Item {
                         }
                         clip: true
                         active: root.quick3dUp && root.show3d
+                                && root.viewportWanted
                         source: Qt.resolvedUrl(
                             "../studio/viewport/StudioViewport.qml")
                         visible: status === Loader.Ready

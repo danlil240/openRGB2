@@ -643,7 +643,7 @@ ApplicationWindow {
 
                 DashboardPage {}
                 LightingPage { id: lightingPage }
-                LayoutPage {}
+                LayoutPage { pageActive: root.currentView === 2 }
                 DevicesPage { id: devicesPage }
                 SettingsPage {}
             }
