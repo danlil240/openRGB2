@@ -53,6 +53,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <malloc.h>
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
 #define DWMWA_USE_IMMERSIVE_DARK_MODE 20
 #endif
@@ -102,6 +103,45 @@ void ShowRestored(QQuickWindow* window)
     }
     window->raise();
     window->requestActivate();
+}
+
+/* A window hidden to the tray keeps its RAM: Windows trims the
+   working set of a MINIMIZED window, not of a hidden one. Once
+   the window has been hidden for a moment (Main.qml has unloaded
+   the Layout 3D viewport by then), return freed CRT heap to the
+   OS and trim the working set. Measured on the full rig: ~150 MB
+   in Task Manager -> ~5 MB while in the tray; showing the window
+   pages the UI back in from the standby list. Commit charge is
+   unchanged. A tray-start (sign-in) launch is trimmed the same
+   way once startup settles. */
+void TrimMemoryWhileHidden(QQuickWindow* window)
+{
+#ifdef Q_OS_WIN
+    const auto trim = [window]() {
+        if(window->isVisible())
+            return;
+        _heapmin();
+        HeapCompact(GetProcessHeap(), 0);
+        SetProcessWorkingSetSize(GetCurrentProcess(),
+                                 static_cast<SIZE_T>(-1),
+                                 static_cast<SIZE_T>(-1));
+    };
+    auto* settle = new QTimer(window);
+    settle->setSingleShot(true);
+    settle->setInterval(2000);
+    QObject::connect(settle, &QTimer::timeout, window, trim);
+    QObject::connect(window, &QWindow::visibleChanged, settle,
+                     [settle](bool visible) {
+        if(visible)
+            settle->stop();
+        else
+            settle->start();
+    });
+    if(!window->isVisible())
+        QTimer::singleShot(5000, window, trim);
+#else
+    Q_UNUSED(window);
+#endif
 }
 
 /* R-1: render the TrayController's menu model (data) into a
@@ -558,6 +598,14 @@ int main(int argc, char** argv)
         }
     }
 #endif
+    /* A hidden window renders no frames, so render-side resources
+       queued for release (the unloaded Layout 3D viewport) would
+       wait for the next show. Non-persistent: hiding to the tray
+       tears the scene graph and graphics down; showing rebuilds
+       them. */
+    window->setPersistentSceneGraph(false);
+    window->setPersistentGraphics(false);
+    TrimMemoryWhileHidden(window);
     /* Main.qml restores the NORMAL geometry; the maximized flag
        is applied here because setWindowStates() does not show a
        hidden (tray-start) window — the state takes effect when
