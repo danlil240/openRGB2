@@ -40,6 +40,10 @@ endfunction()
 ui_suite(ui_wire_client_test)
 ui_suite(ui_bridge_test)
 ui_suite(ui_startup_task_test)
+# In-app update check: tag/release parsing and the controller's
+# check -> download -> verify -> launch flow over file:// feeds.
+ui_suite(ui_update_logic_test)
+ui_suite(ui_update_controller_test)
 # Elevated-UI launch policy: QA socket refused when elevated /
 # managed, sanitised PowerShell child environment, and the
 # ownership-conflict parse over captured launcher output.

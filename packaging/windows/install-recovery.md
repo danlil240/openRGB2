@@ -31,11 +31,12 @@ hidden:
 | --- | --- | --- |
 | `%APPDATA%\OpenRGB\logs\OpenRGB_<ts>.log` | vendored backend | one ~370-byte early-startup log stub **per backend launch**. The vendored `LogManager` opens a file under the *global* config dir during `ResourceManager` construction — *before* `--localconfig` re-points it to `state\backend\logs` (which receives the real log). It also creates `%APPDATA%\OpenRGB\` itself when absent, and briefly reads the global `OpenRGB.json` before the local one (read-only). |
 | `%LOCALAPPDATA%\OpenRGB2\OpenRGB2\cache\` | Qt runtime (UI) | `QStandardPaths` pipeline/shader cache for `openrgb2-ui.exe` — Qt writes this for any Qt Quick app; safe to delete. |
-| `HKCU\Software\OpenRGB2\OpenRGB2` | UI (`UiSettings`) | `QSettings` for window geometry / last view / playback-param seeds. UI-only preferences — engine state is never in the registry. |
+| `HKCU\Software\OpenRGB2\OpenRGB2` | UI (`UiSettings`, `UpdateController`) | `QSettings` for window geometry / last view / playback-param seeds and `updates/autoCheck`. UI-only preferences — engine state is never in the registry. |
+| `<install>.updates\` | elevated UI (`UpdateController`) + `scripts\apply-update.ps1` | in-app update working folder, a sibling of the install (admin-only under `%ProgramFiles%`): the downloaded release zip until it is installed, the transient `staging\` folder, and `apply-update.log`. A non-elevated UI downloads to `%LOCALAPPDATA%\OpenRGB2\OpenRGB2\updates\` instead. |
 
 To remove OpenRGB2 completely: disable Windows startup in Settings if
 enabled, then delete the install folder (from an elevated shell when
-the install is protected -- see "Install protection") and the three
+the install is protected -- see "Install protection") and the
 locations above.
 The optional sign-in task is the only other system registration.
 
@@ -206,6 +207,22 @@ mid-write crash — never leaves a torn profile. The stop script
 reports the profile file and its sidecars at the end.
 
 ## Update
+
+**In the app (normal path).** Settings → Updates checks
+`github.com/danlil240/openRGB2` releases 30 s after start and every
+6 h (switchable), and a tray notice announces a new version once.
+**Install X.Y.Z** downloads the release's `OpenRGB2-X.Y.Z-win64.zip`,
+checks its SHA-256 against the release asset digest, then asks for
+administrator approval once (none when the UI already runs elevated)
+and hands off to `scripts\apply-update.ps1`: the zip is copied into
+`<install>.updates\staging\` and verified again there, the stack is
+stopped, the NEW package's `update-openrgb2.ps1` runs (steps below) —
+if it fails part-way, the package's `rollback-openrgb2.ps1` restores
+the previous install — and the UI starts again.
+Log: `<install>.updates\apply-update.log`. Releases are unsigned builds made by
+GitHub Actions (`.github/workflows/release.yml`) from a `vX.Y.Z` tag.
+
+**By hand (local build / offline):**
 
 ```powershell
 powershell -File scripts\update-openrgb2.ps1 `

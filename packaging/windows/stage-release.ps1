@@ -437,7 +437,17 @@ if(-not $VerifyOnly) {
     # (0xC0000135, "Qt6Network.dll was not found"). Shipping the lib
     # adds no listener surface by itself.
     Copy-Item (Require (Join-Path $QtDir "bin\Qt6Network.dll") "Qt6Network.dll") $OutDir
-    Info "Qt runtime + QML modules deployed for UI (+Qt6Network.dll)"
+    # The update check (UpdateController) talks HTTPS to the GitHub
+    # releases API. --no-network also drops Qt's TLS plugins; ship
+    # only the Schannel one (Windows' own TLS stack, no OpenSSL).
+    $tlsPlugin = Join-Path $QtDir "plugins\tls\qschannelbackend.dll"
+    if(Test-Path $tlsPlugin) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "tls") | Out-Null
+        Copy-Item $tlsPlugin (Join-Path $OutDir "tls")
+    } else {
+        Write-Warning "Qt Schannel TLS plugin not found ($tlsPlugin) -- the update check cannot reach GitHub"
+    }
+    Info "Qt runtime + QML modules deployed for UI (+Qt6Network.dll, tls\qschannelbackend.dll)"
 
     #--------------------------------------------------------------#
     # MSVC CRT runtime (engine/ctl have no windeployqt step)        #
@@ -518,7 +528,8 @@ if(-not $VerifyOnly) {
     foreach($s in @("start-openrgb2.ps1","start-openrgb2-gui.ps1",
                     "startup-task.ps1",
                     "stop-openrgb2.ps1","update-openrgb2.ps1",
-                    "rollback-openrgb2.ps1","create-desktop-shortcut.ps1")) {
+                    "rollback-openrgb2.ps1","create-desktop-shortcut.ps1",
+                    "apply-update.ps1")) {
         Copy-Item (Join-Path $PkgDir $s) (Join-Path $OutDir "scripts")
     }
     Copy-Item (Join-Path $PkgDir "OpenRGB2.cmd") $OutDir
@@ -723,6 +734,7 @@ $required = @(
     "scripts\update-openrgb2.ps1",
     "scripts\rollback-openrgb2.ps1",
     "scripts\create-desktop-shortcut.ps1",
+    "scripts\apply-update.ps1",
     "OpenRGB2.cmd",
     "OpenRGB2.vbs",
     "OpenRGB2.ico",

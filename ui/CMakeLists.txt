@@ -169,7 +169,16 @@ qt_add_qml_module(openrgb2_ui
         ${CMAKE_SOURCE_DIR}/src/ui/studio/CalibrationController.h
         ${CMAKE_SOURCE_DIR}/src/ui/studio/CalibrationController.cpp
         ${CMAKE_SOURCE_DIR}/src/ui/QaServer.h
-        ${CMAKE_SOURCE_DIR}/src/ui/QaServer.cpp)
+        ${CMAKE_SOURCE_DIR}/src/ui/QaServer.cpp
+        ${CMAKE_SOURCE_DIR}/src/ui/UpdateLogic.h
+        ${CMAKE_SOURCE_DIR}/src/ui/UpdateLogic.cpp
+        ${CMAKE_SOURCE_DIR}/src/ui/UpdateController.h
+        ${CMAKE_SOURCE_DIR}/src/ui/UpdateController.cpp)
+
+# The release version the update check compares against GitHub's
+# latest tag (scripts/release.ps1 bumps project(VERSION)).
+target_compile_definitions(openrgb2_ui PUBLIC
+    OPENRGB2_VERSION="${PROJECT_VERSION}")
 
 if(OPENRGB2_HAVE_QUICK3D)
     # QML-only usage — no C++ Quick3D linkage needed; the definition

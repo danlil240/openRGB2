@@ -30,6 +30,9 @@ Item {
     readonly property bool startupUp:
         typeof startupTask !== "undefined" && startupTask !== null
         && startupTask.available
+    readonly property bool updaterUp:
+        typeof updater !== "undefined" && updater !== null
+    readonly property string updState: updaterUp ? updater.state : "idle"
     /* The engine-side connection state (wire truth). */
     readonly property string connState:
         typeof bridge !== "undefined" ? bridge.connectionState
@@ -296,6 +299,146 @@ Item {
                         text: root.startupUp
                               ? startupTask.error : ""
                         color: Theme.bad
+                        font.pixelSize: Theme.fontSizeSmall
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Accessible.name: text
+                    }
+                }
+            }
+
+            /*---- Updates (GitHub releases) --------------------*/
+            Card {
+                Layout.fillWidth: true
+                title: qsTr("Updates")
+                visible: root.updaterUp
+
+                ColumnLayout {
+                    width: parent.width
+                    spacing: Theme.spaceS
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceM
+                        Text {
+                            text: qsTr("Installed version")
+                            color: Theme.textSecondary
+                            font.pixelSize: Theme.fontSizeBody
+                            Layout.preferredWidth: 140
+                        }
+                        Text {
+                            objectName: "updateCurrentVersion"
+                            text: root.updaterUp ? updater.currentVersion : ""
+                            color: Theme.textPrimary
+                            font.pixelSize: Theme.fontSizeBody
+                            Layout.fillWidth: true
+                            Accessible.name: text
+                        }
+                    }
+
+                    Text {
+                        objectName: "updateStatus"
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.fontSizeBody
+                        color: root.updState === "available"
+                               || root.updState === "ready"
+                                   ? Theme.accent
+                               : root.updState === "error"
+                                   ? Theme.bad : Theme.textPrimary
+                        Accessible.name: text
+                        text: {
+                            if(!root.updaterUp) return "";
+                            switch(root.updState) {
+                            case "checking":
+                                return qsTr("Checking for updates…");
+                            case "upToDate":
+                                return qsTr("You're up to date.");
+                            case "available":
+                                return qsTr("OpenRGB2 %1 is available.")
+                                    .arg(updater.latestVersion);
+                            case "downloading":
+                                return qsTr("Downloading %1… %2%")
+                                    .arg(updater.latestVersion)
+                                    .arg(Math.round(updater.progress * 100));
+                            case "ready":
+                                return qsTr("OpenRGB2 %1 is downloaded and verified.")
+                                    .arg(updater.latestVersion);
+                            case "installing":
+                                return qsTr("Installing — OpenRGB2 will close and reopen.");
+                            case "error":
+                                return qsTr("Update check failed: %1")
+                                    .arg(updater.error);
+                            default:
+                                return qsTr("Not checked yet.");
+                            }
+                        }
+                    }
+                    Text {
+                        /* A declined UAC prompt keeps the download ready. */
+                        visible: root.updaterUp && root.updState === "ready"
+                                 && updater.error !== ""
+                        text: root.updaterUp ? updater.error : ""
+                        color: Theme.warn
+                        font.pixelSize: Theme.fontSizeSmall
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                        Accessible.name: text
+                    }
+
+                    RowLayout {
+                        spacing: Theme.spaceM
+                        AppButton {
+                            objectName: "updateInstall"
+                            visible: root.updaterUp && updater.canInstall
+                                     && (root.updState === "available"
+                                         || root.updState === "downloading"
+                                         || root.updState === "ready"
+                                         || (root.updState === "error"
+                                             && updater.latestVersion !== ""
+                                             && updater.notesUrl !== ""))
+                            enabled: root.updState !== "downloading"
+                            text: qsTr("Install %1").arg(
+                                      root.updaterUp ? updater.latestVersion : "")
+                            Accessible.name: qsTr("Download and install OpenRGB2 %1")
+                                .arg(root.updaterUp ? updater.latestVersion : "")
+                            onClicked: updater.install()
+                        }
+                        AppButton {
+                            objectName: "updateNotes"
+                            visible: root.updaterUp && updater.notesUrl !== ""
+                                     && root.updState !== "upToDate"
+                            text: qsTr("What's new")
+                            Accessible.name: qsTr("Open the release notes")
+                            onClicked: Qt.openUrlExternally(updater.notesUrl)
+                        }
+                        AppButton {
+                            objectName: "updateCheckNow"
+                            text: qsTr("Check now")
+                            Accessible.name: qsTr("Check for updates now")
+                            enabled: root.updState !== "checking"
+                                     && root.updState !== "downloading"
+                                     && root.updState !== "installing"
+                            onClicked: updater.checkNow()
+                        }
+                    }
+
+                    AppCheckBox {
+                        objectName: "updateAutoCheck"
+                        text: qsTr("Check for updates automatically")
+                        Accessible.name: text
+                        enabled: root.updaterUp
+                        checked: root.updaterUp ? updater.autoCheck : true
+                        onToggled:
+                            if(root.updaterUp)
+                                updater.autoCheck = checked
+                    }
+                    Text {
+                        text: (root.updaterUp && updater.lastChecked !== ""
+                               ? qsTr("Last checked %1. ").arg(updater.lastChecked)
+                               : "")
+                              + qsTr("Releases come from github.com/danlil240/openRGB2. Installing asks for administrator approval once; your layout, effects and settings are kept.")
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeSmall
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true

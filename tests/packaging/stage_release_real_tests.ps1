@@ -175,7 +175,8 @@ try {
     Check ((Test-Path -LiteralPath $be) -and ((Sha $be) -eq (Sha (Join-Path $backendDir "OpenRGB.exe")))) "backend\OpenRGB.exe is the pinned backend"
     foreach($rel in @("scripts\start-openrgb2.ps1", "scripts\stop-openrgb2.ps1",
                       "scripts\update-openrgb2.ps1", "scripts\rollback-openrgb2.ps1",
-                      "scripts\startup-task.ps1", "OpenRGB2.cmd", "OpenRGB2.vbs",
+                      "scripts\startup-task.ps1", "scripts\apply-update.ps1",
+                      "tls\qschannelbackend.dll", "OpenRGB2.cmd", "OpenRGB2.vbs",
                       "OpenRGB2.ico", "INSTALL.md", "RELEASE.md", "NOTICES.txt",
                       "vcruntime140.dll", "backend\vcruntime140.dll",
                       "backend\libusb-1.0.dll", "backend\hidapi-hotplug.dll")) {
