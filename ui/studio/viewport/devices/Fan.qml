@@ -26,6 +26,7 @@
 \*---------------------------------------------------------*/
 import QtQuick
 import QtQuick3D
+import "../materials" as Mats
 
 Node {
     id: body
@@ -38,10 +39,6 @@ Node {
     readonly property bool pickOn: ctx !== null && ctx.ghostBody !== true
     readonly property bool isPump: ctx ? ctx.oGeom === "pump_body" : false
 
-    function segColor(i) {
-        var cs = ctx ? ctx.emitterColors : null
-        return (cs && i < cs.length) ? cs[i] : "#000000"
-    }
     /* Yaw quaternion about +Y for a tangent-aligned segment at
        angle a (rad). */
     function yawQuat(a) {
@@ -171,25 +168,30 @@ Node {
 
     /* ---- segmented diffuser — one translucent segment per real
        emitter, tangent-aligned, top face just below the dot so the
-       shared emitter dots stay readable on any face plane. ---- */
-    Repeater3D {
-        model: body.ctx ? body.ctx.emitterPos : []
-        delegate: Model {
-            required property var modelData
-            source: "#Cube"
-            property real a: Math.atan2(modelData.z, modelData.x)
-            rotation: body.yawQuat(a + Math.PI / 2)
-            position: Qt.vector3d(modelData.x, modelData.y - 0.0032,
-                                  modelData.z)
-            scale: Qt.vector3d(0.014 / 100, 0.0045 / 100, 0.010 / 100)
-            materials: PrincipledMaterial {
-                baseColor: "#e8e8f0"
-                opacity: 0.45
-                roughness: 0.3
-                property color ec: body.segColor(modelData.i)
-                emissiveFactor: Qt.rgba(ec.r * 0.5, ec.g * 0.5,
-                                        ec.b * 0.5, 1.0)
-            }
+       shared emitter dots stay readable on any face plane.
+       One instanced Model; the LED color reaches the emissive
+       term through the instance table. ---- */
+    Model {
+        objectName: "fanSegments"
+        visible: body.ctx !== null && body.ctx.emitterPos.length > 0
+        source: "#Cube"
+        instancing: EmitterInstances {
+            emitters: body.ctx ? body.ctx.emitterPos : []
+            colors: body.ctx ? body.ctx.emitterColors : null
+            offset: Qt.vector3d(0, -0.0032, 0)
+            yawTangent: true
+            entryScale: Qt.vector3d(0.014 / 100, 0.0045 / 100,
+                                    0.010 / 100)
+        }
+        materials: Mats.LedInstanceMaterial {
+            baseTint: "#e8e8f0"
+            opacityValue: 0.45
+            roughnessValue: 0.3
+            /* The per-LED PrincipledMaterial this replaces bound a color to
+               the vector3d emissiveFactor, which Qt left at (0,0,0) - these
+               parts never glowed. 0 keeps that shipped look; raise it to
+               light the part in its LED color. */
+            emissiveScale: 0.0
         }
     }
 }

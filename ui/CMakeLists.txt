@@ -39,6 +39,7 @@ endif()
 # fallback in basic builds. The PUBLIC definition exposes the gate
 # to the openrgb2-ui entry point (main.cpp) and tests.
 set(_viewport_qml)
+set(_viewport_resources)
 if(OPENRGB2_HAVE_QUICK3D)
     set(_viewport_qml
         studio/viewport/StudioViewport.qml
@@ -54,7 +55,14 @@ if(OPENRGB2_HAVE_QUICK3D)
         studio/viewport/devices/Ram.qml
         studio/viewport/devices/SelectionFrame.qml
         studio/viewport/devices/Strip.qml
-        studio/viewport/materials/StudioEnvironment.qml)
+        studio/viewport/devices/EmitterInstances.qml
+        studio/viewport/materials/StudioEnvironment.qml
+        studio/viewport/materials/LedInstanceMaterial.qml)
+    # CustomMaterial shader snippets — loaded at runtime by
+    # LedInstanceMaterial.qml relative to its own URL.
+    set(_viewport_resources
+        studio/viewport/materials/led_instance.vert
+        studio/viewport/materials/led_instance.frag)
 endif()
 
 qt_add_qml_module(openrgb2_ui
@@ -104,6 +112,8 @@ qt_add_qml_module(openrgb2_ui
         studio/PaletteEditor.qml
         studio/WaveControls.qml
         ${_viewport_qml}
+    RESOURCES
+        ${_viewport_resources}
     SOURCES
         ${CMAKE_SOURCE_DIR}/src/ui/EngineBridge.h
         ${CMAKE_SOURCE_DIR}/src/ui/EngineBridge.cpp
