@@ -57,6 +57,10 @@ cd vendor/OpenRGB && cmd //c "scripts\\build-windows.bat 6.8.3 2022 64"
 
 `.github/workflows/ci.yml` (HYG-1, report-only): every push/PR builds Release on a hosted `windows-2022` runner and runs CTest labels `core|engine|sdk|backend` and `ui` (offscreen); nightly/manual runs add the qmake backend, label `packaging` and an unsigned `stage-release.ps1`.
 
+## Releases
+
+`powershell -File scripts\release.ps1 X.Y.Z` (on a clean, pushed `main`) bumps `project(VERSION)`, commits `release: vX.Y.Z`, tags and pushes. `.github/workflows/release.yml` then builds, runs CTest, stages, zips `OpenRGB2-X.Y.Z-win64.zip` and publishes the GitHub Release (unsigned). Installed apps see it through `UpdateController` (`src/ui/UpdateController.*`, Settings → Updates) and install it via `scripts\apply-update.ps1`. The version shown in the app is `OPENRGB2_VERSION` (= `PROJECT_VERSION`). A non-elevated UI honours `OPENRGB2_UPDATE_API=<url>` (e.g. a `file:///` feed) for testing the flow; an elevated one ignores it.
+
 ## QA automation harness
 
 `openrgb2-ui --qa [port]` (or `OPENRGB2_QA=1` + `OPENRGB2_QA_PORT`)
