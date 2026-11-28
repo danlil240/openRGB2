@@ -150,11 +150,20 @@ jobs:
       # under pwsh they inherit PowerShell 7's PSModulePath, and 5.1
       # then loads 7's core modules from C:\Program Files\PowerShell\7
       # and fails ("Get-FileHash is not recognized").
-      - name: CTest (core, engine, sdk, backend, ui, packaging)
+      - name: CTest (core, engine, sdk, backend, ui)
         shell: powershell
         run: >
           ctest --test-dir build -C Release --output-on-failure -j 4
-          -L "^(core|engine|sdk|backend|ui|packaging)$"
+          -L "^(core|engine|sdk|backend|ui)$"
+
+      # Sequential, like ci.yml's packaging job: the lifecycle suite
+      # has 1-2 s shutdown bounds that miss under -j 4 next to the
+      # heavy UI/engine suites (v0.2.0 run 46176714202).
+      - name: CTest packaging (sequential)
+        shell: powershell
+        run: >
+          ctest --test-dir build -C Release --output-on-failure
+          -L "^packaging$"
 
       - name: Stage the release (unsigned)
         shell: powershell
