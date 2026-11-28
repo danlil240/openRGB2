@@ -83,6 +83,17 @@ if(WIN32)
         LABELS packaging
         TIMEOUT 300)
 
+    # In-app updater hand-off: apply-update.ps1 re-verifies the zip
+    # in its own staging folder, stops the stack, runs the PACKAGE's
+    # update script, cleans up.
+    add_test(NAME package_apply_update_test
+        COMMAND powershell -NoProfile -ExecutionPolicy Bypass
+            -File ${CMAKE_CURRENT_SOURCE_DIR}/apply_update_tests.ps1
+            -ScriptsDir ${CMAKE_SOURCE_DIR}/packaging/windows)
+    set_tests_properties(package_apply_update_test PROPERTIES
+        LABELS packaging
+        TIMEOUT 180)
+
     # Audit P-14: stage-release.ps1 -VerifyOnly hashes the staged
     # tree against its manifest.json (changed / missing / unlisted).
     add_test(NAME package_stage_verify_test

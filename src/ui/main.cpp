@@ -23,6 +23,7 @@
 #include "StartupTaskController.h"
 #include "StudioViewportModel.h"
 #include "TrayController.h"
+#include "UpdateController.h"
 #include "UiSettings.h"
 #include "WorkspaceController.h"
 #include "studio/EffectEditorController.h"
@@ -46,6 +47,8 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QTimer>
 
@@ -481,6 +484,34 @@ int main(int argc, char** argv)
     openrgb2::ui::UiSettings ui_prefs;
     openrgb2::ui::StartupTaskController startup_task(
         QCoreApplication::applicationDirPath());
+    /* In-app update check against this repo's GitHub releases:
+       offers a newer vX.Y.Z and, for the packaged (managed) app,
+       installs it through scriptspply-update.ps1. A NON-elevated
+       UI may point it at a local test feed (OPENRGB2_UPDATE_API);
+       an elevated one never honours that user-controlled var. */
+    QUrl update_api(QStringLiteral(
+        "https://api.github.com/repos/danlil240/openRGB2/releases/latest"));
+    if(!openrgb2::ui::launch::ProcessIsElevated())
+    {
+        const QString feed = qEnvironmentVariable("OPENRGB2_UPDATE_API");
+        if(!feed.isEmpty())
+            update_api = QUrl(feed);
+    }
+    QSettings update_settings;
+    openrgb2::ui::UpdateController updater(
+        QStringLiteral(OPENRGB2_VERSION), update_api,
+        QDir(QStandardPaths::writableLocation(
+                 QStandardPaths::AppLocalDataLocation))
+            .filePath(QStringLiteral("updates")));
+    updater.setSettings(&update_settings);
+    if(managed)
+        updater.setLauncher(
+            openrgb2::ui::UpdateController::ElevatedScriptLauncher(
+                QCoreApplication::applicationDirPath()));
+    /* First check 30 s after start (the stack comes up first), then
+       every 6 h. QA / custom-pipe sessions never phone home. */
+    if(!qa_enabled && pipe.isEmpty())
+        updater.startSchedule(30 * 1000, 6 * 60 * 60 * 1000);
     scene_edit.setUiSettings(&ui_prefs);
 
     QQmlApplicationEngine engine;
@@ -508,6 +539,8 @@ int main(int argc, char** argv)
                                              &ui_prefs);
     engine.rootContext()->setContextProperty(
         QStringLiteral("startupTask"), &startup_task);
+    engine.rootContext()->setContextProperty(
+        QStringLiteral("updater"), &updater);
     /* R-9: the Diagnostics restarts card (absent = unmanaged). */
     if(engine_sup)
         engine.rootContext()->setContextProperty(
@@ -568,6 +601,14 @@ int main(int argc, char** argv)
     }
     if(startup_task.available())
         startup_task.refresh();
+    /* The installer stops this UI anyway; leave cleanly (drafts
+       flushed on aboutToQuit) instead of being force-stopped. */
+    QObject::connect(&updater,
+                     &openrgb2::ui::UpdateController::installLaunched,
+                     &app, [window] {
+        window->setProperty("exitRequested", true);
+        window->close();
+    }, Qt::QueuedConnection);
 
     /* R-10: a competing writer that appears while the window is
        hidden gets one tray message per writer key per session.
@@ -577,6 +618,7 @@ int main(int argc, char** argv)
        nested event loop — from ~QProcess). */
     openrgb2::ui::ConflictNoticeTracker conflict_notices;
     bool ownership_msg_pending = false;
+    bool update_msg_pending = false;
     /* R-1: the tray's quick controls (workspace, brightness,
        pause) as a data model — declared before the menu whose
        actions call back into it. */
@@ -705,19 +747,41 @@ int main(int argc, char** argv)
            ownership notice opens it at the fix steps. */
         QObject::connect(&tray, &QSystemTrayIcon::messageClicked,
                          &app, [show_ui, window,
-                                &ownership_msg_pending] {
+                                &ownership_msg_pending,
+                                &update_msg_pending] {
             show_ui();
             if(ownership_msg_pending)
             {
                 ownership_msg_pending = false;
                 QMetaObject::invokeMethod(window, "showOwnershipFix");
             }
+            else if(update_msg_pending)
+            {
+                update_msg_pending = false;
+                QMetaObject::invokeMethod(window, "showUpdates");
+            }
+        });
+        /* One balloon per new release per session (the controller
+           emits once per version); clicking it opens Settings. */
+        QObject::connect(&updater,
+            &openrgb2::ui::UpdateController::updateAvailable, &app,
+            [&tray, &ownership_msg_pending,
+             &update_msg_pending](const QString& version) {
+            if(!tray.isVisible())
+                return;
+            ownership_msg_pending = false;
+            update_msg_pending = true;
+            tray.showMessage(
+                QObject::tr("OpenRGB2 %1 is available").arg(version),
+                QObject::tr("Click to open Settings and install it."),
+                QSystemTrayIcon::Information, 15000);
         });
         QObject::connect(&bridge,
                          &openrgb2::ui::EngineBridge::ownershipChanged,
                          &app, [&bridge, &tray, window,
                                 &conflict_notices,
-                                &ownership_msg_pending] {
+                                &ownership_msg_pending,
+                                &update_msg_pending] {
             const QVariantMap own = bridge.ownership();
             const QStringList fresh = conflict_notices.Pending(own);
             if(fresh.isEmpty())
@@ -738,6 +802,7 @@ int main(int argc, char** argv)
                 return;
             conflict_notices.MarkSeen(own);
             ownership_msg_pending = true;
+            update_msg_pending = false;
             tray.showMessage(
                 QObject::tr("Another app is controlling your lights"),
                 QObject::tr("%1. Open OpenRGB2 for the steps to turn "

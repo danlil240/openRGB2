@@ -289,6 +289,10 @@ ApplicationWindow {
         root.currentView = 3;
         Qt.callLater(devicesPage.showOwnership);
     }
+    /* The tray's "update available" notice lands on Settings. */
+    function showUpdates() {
+        root.currentView = 4;
+    }
 
     property string wsNotice: ""
     Connections {

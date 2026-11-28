@@ -74,7 +74,8 @@ try {
                     "scripts\start-openrgb2.ps1", "scripts\start-openrgb2-gui.ps1",
                     "scripts\startup-task.ps1", "scripts\stop-openrgb2.ps1",
                     "scripts\update-openrgb2.ps1", "scripts\rollback-openrgb2.ps1",
-                    "scripts\create-desktop-shortcut.ps1", "OpenRGB2.cmd",
+                    "scripts\create-desktop-shortcut.ps1", "scripts\apply-update.ps1",
+                    "OpenRGB2.cmd",
                     "OpenRGB2.vbs", "OpenRGB2.ico", "INSTALL.md", "RELEASE.md",
                     "qml\QtQuick\qmldir")) {
         Touch (Join-Path $Pkg $f) ("content of " + $f)
