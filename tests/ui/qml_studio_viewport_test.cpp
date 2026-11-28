@@ -1005,6 +1005,32 @@ Ed.CameraController {
                         pageItem->setParentItem(nullptr);
                     }
                 }
+
+                /* Unload gate: pageActive=false (Layout not the
+                   current view, or the window hidden to tray /
+                   minimized; Main.qml binds it) tears the viewport
+                   down and clears viewport3d; true loads it back. */
+                QObject* gate = page->findChild<QObject*>(
+                    QStringLiteral("viewportLoader"));
+                CHECK(gate != nullptr);
+                if(gate)
+                {
+                    CHECK(gate->property("active").toBool());
+                    page->setProperty("pageActive", false);
+                    QCoreApplication::processEvents();
+                    CHECK(!gate->property("active").toBool());
+                    CHECK(gate->property("item").value<QObject*>()
+                          == nullptr);
+                    CHECK(page->property("viewport3d")
+                              .value<QObject*>() == nullptr);
+                    page->setProperty("pageActive", true);
+                    QCoreApplication::processEvents();
+                    CHECK(gate->property("active").toBool());
+                    CHECK(gate->property("item").value<QObject*>()
+                          != nullptr);
+                    CHECK(page->property("viewport3d")
+                              .value<QObject*>() != nullptr);
+                }
             }
         }
     }

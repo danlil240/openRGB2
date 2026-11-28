@@ -643,7 +643,13 @@ ApplicationWindow {
 
                 DashboardPage {}
                 LightingPage { id: lightingPage }
-                LayoutPage { pageActive: root.currentView === 2 }
+                /* The 3D viewport (hundreds of MB of render data)
+                   lives only while Layout is current AND the window
+                   can be seen — tray-hide and minimize unload it. */
+                LayoutPage {
+                    objectName: "layoutPage"
+                    pageActive: root.currentView === 2 && root.windowShown
+                }
                 DevicesPage { id: devicesPage }
                 SettingsPage {}
             }

@@ -167,6 +167,30 @@ int main(int argc, char** argv)
                           == 3);
                     window->setProperty("currentView", 0);
                 }
+                /* Layout's 3D unload gate follows the current view
+                   AND whether the window can be seen: tray-hide and
+                   minimize must drop the viewport too. */
+                QObject* lp = window->findChild<QObject*>("layoutPage");
+                CHECK(lp != nullptr);
+                if(lp)
+                {
+                    auto active = [&]() {
+                        QCoreApplication::processEvents();
+                        return lp->property("pageActive").toBool();
+                    };
+                    window->setProperty("currentView", 2);
+                    CHECK(active());
+                    window->hide();
+                    CHECK(!active());
+                    window->show();
+                    CHECK(active());
+                    window->showMinimized();
+                    CHECK(!active());
+                    window->showNormal();
+                    CHECK(active());
+                    window->setProperty("currentView", 0);
+                    CHECK(!active());
+                }
                 CHECK(window->isVisible());
                 CHECK(!window->close());
                 CHECK(!window->isVisible());
