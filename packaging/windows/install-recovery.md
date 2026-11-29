@@ -103,6 +103,7 @@ unsigned binary blocked by that policy still cannot launch.
 
 Options: `-NoUI` headless · `-Scene <file>` startup scene ·
 `-ScanOnly` ownership report only · `-TakeOver` explicit takeover ·
+`-RememberTakeOver` / `-ForgetTakeOver` remembered takeover (below) ·
 `-Elevated` re-launch via UAC (needed when the backend's hardware
 access requires admin from a command-line launch; the desktop app
 requests elevation automatically).
@@ -141,6 +142,15 @@ RGB) and must keep running.
   close them for hardware access. Two RGB writers can coexist; the
   managed engine is simply the honest scene writer. **One exception:**
   a foreign `OpenRGB.exe` still blocks startup (see below).
+- **Remembered takeover:** `-RememberTakeOver` takes over AND records
+  the running competitors' keys (e.g. `logitech`) in
+  `state\takeover-consent.json`. Later starts — the sign-in start
+  included — proceed without asking while **only** remembered
+  competitors run, and log `TAKEOVER remembered`. A competitor that is
+  not remembered asks again; a foreign `OpenRGB.exe` or a foreign
+  `:6744` listener is never remembered. Record without starting:
+  `scripts\start-openrgb2.ps1 -ScanOnly -RememberTakeOver`. Undo:
+  `scripts\start-openrgb2.ps1 -ForgetTakeOver` (or delete the file).
 - **Our scripts never kill — and never let the backend's own prompt
   kill either.** The start script contains no process-termination
   call at all; the stop script only signals processes verified by

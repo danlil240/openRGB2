@@ -15,6 +15,11 @@
           and nothing is spawned (no run file)
       T4  explicit -TakeOver proceeds: backend+engine spawned, run
           file written
+      T4r remembered takeover: -RememberTakeOver records the
+          competitors' keys; a later start with ONLY remembered
+          competitors proceeds without -TakeOver, a new one refuses,
+          a foreign OpenRGB.exe is never remembered; -ForgetTakeOver
+          deletes the record
       T5  update: new binaries in, stale files out, profiles\local +
           state preserved, .previous snapshot + journal
       T6  rollback: manifest-verified restore of previous binaries
@@ -358,6 +363,74 @@ if(Test-Path $runFile) {
 }
 Kill-Spawned
 Remove-Item -Force -ErrorAction SilentlyContinue $runFile
+
+#====================================================================#
+Section "T4r remembered takeover (-RememberTakeOver / -ForgetTakeOver)"
+#====================================================================#
+$lgFind = [pscustomobject]@{ conflict=$true; owner="Logitech G Hub / Options"; key="logitech"; exe="lghub.exe"; pid=60; detail="" }
+$orFind = [pscustomobject]@{ conflict=$true; owner="OpenRGB (other instance)"; key="openrgb"; exe="OpenRGB.exe"; pid=61; detail="" }
+Check (Assert-TakeoverConsent -Findings @($lgFind) -Consent $false -Remembered @("logitech")) `
+      "every conflict remembered -> proceed without -TakeOver"
+Check (-not (Assert-TakeoverConsent -Findings @($lgFind, $orFind) -Consent $false -Remembered @("logitech", "openrgb"))) `
+      "a foreign OpenRGB.exe is never covered by a remembered takeover"
+Check (-not (Assert-TakeoverConsent -Findings @($lgFind) -Consent $false -Remembered @("corsair"))) `
+      "an unremembered competitor -> refused"
+
+$instR = Join-Path $TestRoot "install-r"
+New-FakeTree $instR "1.0.0" "R" (Join-Path $Sys32 "cmd.exe") (Join-Path $Sys32 "cmd.exe")
+$consentR = Join-Path $instR "state\takeover-consent.json"
+New-Item -ItemType Directory -Force (Split-Path -Parent $consentR) | Out-Null
+Set-Content -LiteralPath $consentR -Value "{ not json"
+Check (@(Read-RememberedTakeover $consentR).Count -eq 0) "malformed consent file -> nothing remembered"
+Set-Content -LiteralPath $consentR -Value '{"keys":["logitech","openrgb","foreign_listener","bogus"]}'
+$readR = @(Read-RememberedTakeover $consentR)
+Check ($readR.Count -eq 1 -and $readR[0] -eq "logitech") "consent file keeps only rememberable keys"
+Remove-Item -LiteralPath $consentR -Force
+
+$rc = Invoke-ManagedStart -InstallDir $instR -Scene "" -NoUI $true `
+    -TakeOver $false -ScanOnly $true -Elevated $false `
+    -BackendWaitSeconds 1 -ProcessList $procsTakeover -ListenerPidOverride 0 `
+    -RememberTakeOver $true
+Check ($rc -eq 0) "-ScanOnly -RememberTakeOver records the competitors (0)"
+Check (-not (Test-Path (Join-Path $instR "state\openrgb2.run.json"))) `
+      "-ScanOnly -RememberTakeOver starts nothing"
+$savedR = @(Read-RememberedTakeover $consentR)
+Check (@(@("corsair", "lianli", "razer") | Where-Object { $savedR -notcontains $_ }).Count -eq 0) `
+      "consent file lists the remembered competitors"
+
+$rc = Invoke-ManagedStart -InstallDir $instR -Scene "" -NoUI $true `
+    -TakeOver $false -ScanOnly $false -Elevated $false `
+    -BackendWaitSeconds 1 -ProcessList $procsTakeover -ListenerPidOverride 0
+Check ($rc -eq 0) "remembered competitors only -> started without -TakeOver (0)"
+$runFileR = Join-Path $instR "state\openrgb2.run.json"
+if(Test-Path $runFileR) {
+    $runR = Get-Content $runFileR -Raw | ConvertFrom-Json
+    Check ($runR.takeover -eq $true) "run file records a remembered takeover as takeover=true"
+    $script:Spawned += @([int]$runR.engine_pid, [int]$runR.backend_pid)
+} else { Check $false "run file written for the remembered takeover" }
+Kill-Spawned
+Remove-Item -Force -ErrorAction SilentlyContinue $runFileR
+
+$procsNew = @($procsTakeover) + @([pscustomobject]@{ pid=55; exe="SignalRgb.exe" })
+$rc = Invoke-ManagedStart -InstallDir $instR -Scene "" -NoUI $true `
+    -TakeOver $false -ScanOnly $false -Elevated $false `
+    -BackendWaitSeconds 1 -ProcessList $procsNew -ListenerPidOverride 0
+Check ($rc -eq 3) "a competitor that is not remembered -> refused (3)"
+Check (-not (Test-Path $runFileR)) "refused remembered start spawns nothing"
+
+$rc = Invoke-ManagedStart -InstallDir $instR -Scene "" -NoUI $true `
+    -TakeOver $false -ScanOnly $true -Elevated $false `
+    -BackendWaitSeconds 1 -ListenerPidOverride 0 -RememberTakeOver $true `
+    -ProcessList @([pscustomobject]@{ pid=57; exe="OpenRGB.exe" })   # not a multiple of 4: never a live Windows pid
+Check ($rc -eq 3) "-RememberTakeOver with a foreign OpenRGB.exe -> 3 (cannot be remembered)"
+Check (@(Read-RememberedTakeover $consentR) -notcontains "openrgb") "openrgb never written to the consent file"
+
+$rc = Invoke-ManagedStart -InstallDir $instR -Scene "" -NoUI $true `
+    -TakeOver $false -ScanOnly $false -Elevated $false `
+    -BackendWaitSeconds 1 -ProcessList $procsTakeover -ListenerPidOverride 0 `
+    -ForgetTakeOver $true
+Check ($rc -eq 0 -and -not (Test-Path $consentR)) "-ForgetTakeOver removes the consent file (0)"
+Check (-not (Test-Path $runFileR)) "-ForgetTakeOver starts nothing"
 
 #====================================================================#
 Section "T4b engine dies at startup: the backend this start spawned is not orphaned"

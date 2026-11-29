@@ -15,6 +15,13 @@
          takeover step required by plan section 4: takeover is never
          silent and this script NEVER kills a competing process (there
          is deliberately no Stop-Process call in this file).
+         -RememberTakeOver records the user's takeover for the
+         competitors running at the time (state\takeover-consent.json,
+         by finding key); a later start whose conflicts are ALL
+         remembered proceeds and logs "TAKEOVER remembered", so the
+         sign-in start does not ask again. A new competitor asks
+         again; a foreign OpenRGB.exe or a foreign :6744 listener is
+         never remembered. -ForgetTakeOver deletes the file.
       3. backend -- launches the pinned vendored backend:
 
            backend\OpenRGB.exe --server --server-host 127.0.0.1
@@ -81,7 +88,8 @@
     capture stdout; the script does not write any log file itself.
 
     Exit codes: 0 started/attached, 1 fatal error (missing files),
-    3 refused (conflicts without -TakeOver, or a foreign OpenRGB.exe
+    3 refused (conflicts without -TakeOver or a remembered takeover
+    covering all of them, or a foreign OpenRGB.exe
     blocking the safe backend spawn), 4 refused (same-named
     processes whose image path is unreadable from this shell --
     re-run elevated).
@@ -122,6 +130,20 @@ param(
     # (the pinned binary's own single-instance prompt could terminate
     # it -- this script refuses rather than trigger that prompt).
     [switch]$TakeOver,
+
+    # -TakeOver, and REMEMBER it: the keys of the competitors running
+    # now (e.g. "logitech") are added to state\takeover-consent.json,
+    # and later starts (the sign-in start included) take over without
+    # asking while ONLY remembered competitors run -- each such start
+    # still logs "TAKEOVER remembered". A competitor that is not
+    # remembered asks again. A foreign OpenRGB.exe and a foreign
+    # listener on the managed port are never remembered. With
+    # -ScanOnly it records the current competitors and starts nothing.
+    [switch]$RememberTakeOver,
+
+    # Delete state\takeover-consent.json (every start asks again) and
+    # exit 0 without starting anything.
+    [switch]$ForgetTakeOver,
 
     # Run the ownership scan, print findings, exit (3 = conflicts).
     [switch]$ScanOnly,
@@ -276,32 +298,104 @@ function Write-Findings([object[]]$Findings) {
     }
 }
 
+#--------------------------------------------------------------------#
+# Remembered takeover consent (state\takeover-consent.json)           #
+#--------------------------------------------------------------------#
+# Finding keys a remembered consent may cover. "openrgb" (a foreign
+# OpenRGB.exe) and "foreign_listener" (a squatter on the managed port)
+# are deliberately absent: those always need a person.
+$RememberableTakeoverKeys = @(
+    "lianli", "gigabyte", "razer", "lamparray", "logitech", "corsair",
+    "signalrgb")
+
+function Get-FindingKey($Finding) {
+    if($Finding.PSObject.Properties['key']) {
+        return ([string]$Finding.key).ToLowerInvariant()
+    }
+    return ""
+}
+
+# The remembered keys, filtered to $RememberableTakeoverKeys. A missing,
+# unreadable or malformed file means nothing is remembered (fail closed:
+# the start asks). Emits the keys one by one: callers wrap it in @().
+function Read-RememberedTakeover([string]$Path) {
+    try {
+        if(-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return }
+        $j = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop |
+                 ConvertFrom-Json -ErrorAction Stop
+        return @(@($j.keys) | ForEach-Object { ([string]$_).ToLowerInvariant() } |
+                 Where-Object { $RememberableTakeoverKeys -contains $_ } |
+                 Sort-Object -Unique)
+    } catch { return }
+}
+
+# Adds the rememberable keys of the current conflicts to the file.
+# Returns the conflicts that could NOT be remembered.
+function Save-RememberedTakeover([object[]]$Findings, [string]$Path) {
+    $conflicts = @($Findings | Where-Object { $_.conflict })
+    $new  = @($conflicts | ForEach-Object { Get-FindingKey $_ } |
+              Where-Object { $RememberableTakeoverKeys -contains $_ })
+    $skip = @($conflicts | Where-Object {
+              $RememberableTakeoverKeys -notcontains (Get-FindingKey $_) })
+    $keys = @(@(Read-RememberedTakeover $Path) + $new | Sort-Object -Unique)
+    if($new.Count -gt 0) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+        [ordered]@{
+            keys        = $keys
+            updated_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            note        = ("Competing RGB software OpenRGB2 may take over " +
+                           "from without asking. Delete this file (or run " +
+                           "start-openrgb2.ps1 -ForgetTakeOver) to be asked again.")
+        } | ConvertTo-Json | Set-Content -Encoding UTF8 -LiteralPath $Path
+        Write-Host "  takeover REMEMBERED for: $($keys -join ', ') -> state\takeover-consent.json" -ForegroundColor Yellow
+    }
+    foreach($c in $skip) {
+        Write-Host "  not remembered (always asks): $($c.owner) (pid $($c.pid))" -ForegroundColor Yellow
+    }
+    return ,$skip
+}
+
+function Write-TakeoverProceed([object[]]$Conflicts, [string]$How) {
+    Write-Host ("TAKEOVER $How -- proceeding with " +
+        "$($Conflicts.Count) competing owner(s) LEFT RUNNING " +
+        "(close them yourself for hardware access; OpenRGB2 " +
+        "never kills competitors):") -ForegroundColor Yellow
+    foreach($c in $Conflicts) {
+        Write-Host "  competitor left running: $($c.owner) (pid $($c.pid))" -ForegroundColor Yellow
+    }
+    Write-Host ("  exception: a foreign OpenRGB.exe still blocks the backend " +
+        "spawn -- the pinned binary's own single-instance prompt could " +
+        "TERMINATE it, and that prompt is never triggered from here") `
+        -ForegroundColor Yellow
+}
+
 # The takeover gate. $true = startup may proceed. Pure function over
-# findings + the explicit consent flag -- the refusal path is what the
-# offline suite drives; there is no kill path to stub out.
+# findings + the explicit consent flag + the remembered keys -- the
+# refusal path is what the offline suite drives; there is no kill path
+# to stub out. Remembered consent applies only when EVERY conflict's
+# key is remembered: one new competitor and the start asks again.
 function Assert-TakeoverConsent {
-    param([object[]]$Findings, [bool]$Consent)
+    param([object[]]$Findings, [bool]$Consent, [string[]]$Remembered = @())
     $conflicts = @($Findings | Where-Object { $_.conflict })
     if($conflicts.Count -eq 0) { return $true }
-    if($Consent) {
-        Write-Host ("TAKEOVER explicitly confirmed -- proceeding with " +
-            "$($conflicts.Count) competing owner(s) LEFT RUNNING " +
-            "(close them yourself for hardware access; OpenRGB2 " +
-            "never kills competitors):") -ForegroundColor Yellow
-        foreach($c in $conflicts) {
-            Write-Host "  competitor left running: $($c.owner) (pid $($c.pid))" -ForegroundColor Yellow
-        }
-        Write-Host ("  exception: a foreign OpenRGB.exe still blocks the backend " +
-            "spawn -- the pinned binary's own single-instance prompt could " +
-            "TERMINATE it, and that prompt is never triggered from here") `
-            -ForegroundColor Yellow
+    $remembered = @($Remembered | Where-Object { $RememberableTakeoverKeys -contains $_ })
+    $unremembered = @($conflicts | Where-Object {
+        $remembered -notcontains (Get-FindingKey $_) })
+    if(-not $Consent -and $unremembered.Count -eq 0) {
+        Write-TakeoverProceed $conflicts ("remembered (state\takeover-consent.json: " +
+            "$($remembered -join ', '); forget with -ForgetTakeOver)")
         return $true
     }
-    Write-Host "" 
+    if($Consent) {
+        Write-TakeoverProceed $conflicts "explicitly confirmed"
+        return $true
+    }
+    Write-Host ""
     Write-Host "OWNERSHIP CONFLICT -- OpenRGB2 will not take over silently." -ForegroundColor Red
     Write-Host "Competing RGB owners are running (reported above). To proceed:" -ForegroundColor Red
     Write-Host "  * close the competing application yourself (recommended), or"
-    Write-Host "  * re-run with -TakeOver to explicitly take over -- competitors stay running."
+    Write-Host "  * re-run with -TakeOver to explicitly take over -- competitors stay running"
+    Write-Host "    (-RememberTakeOver also stops asking at later starts while only these run)."
     return $false
 }
 
@@ -380,7 +474,9 @@ function Invoke-ManagedStart {
         [bool]$HideWindows,
         [int]$BackendWaitSeconds,
         [object[]]$ProcessList,
-        [int]$ListenerPidOverride
+        [int]$ListenerPidOverride,
+        [bool]$RememberTakeOver = $false,
+        [bool]$ForgetTakeOver = $false
     )
 
     if(-not $InstallDir) { $InstallDir = Split-Path -Parent $PSScriptRoot }
@@ -392,6 +488,18 @@ function Invoke-ManagedStart {
     $StateDir   = Join-Path $InstallDir "state"
     $BackendCfg = Join-Path $StateDir   "backend"
     $RunFile    = Join-Path $StateDir   "openrgb2.run.json"
+    $ConsentFile = Join-Path $StateDir  "takeover-consent.json"
+
+    if($ForgetTakeOver) {
+        if(Test-Path -LiteralPath $ConsentFile) {
+            Remove-Item -LiteralPath $ConsentFile -Force
+            Write-Host "remembered takeover forgotten (state\takeover-consent.json removed) -- every start asks again"
+        } else {
+            Write-Host "no remembered takeover (state\takeover-consent.json does not exist)"
+        }
+        return 0
+    }
+    if($RememberTakeOver) { $TakeOver = $true }
 
     foreach($log in @("startup.log", "shutdown.log")) {
         Invoke-LogRotation (Join-Path $StateDir $log)
@@ -413,6 +521,7 @@ function Invoke-ManagedStart {
         if($NoSceneRestore) { $elevArgs += "-NoSceneRestore" }
         if($NoUI)   { $elevArgs += "-NoUI" }
         if($TakeOver){ $elevArgs += "-TakeOver" }
+        if($RememberTakeOver){ $elevArgs += "-RememberTakeOver" }
         if($ScanOnly){ $elevArgs += "-ScanOnly" }
         if($HideWindows) { $elevArgs += "-HideWindows" }
         $elevArgs += @("-BackendWaitSeconds", "$BackendWaitSeconds")
@@ -520,13 +629,30 @@ function Invoke-ManagedStart {
     }
 
     if($ScanOnly) {
+        if($RememberTakeOver) {
+            # Record only: 0 when every current conflict is now
+            # remembered, 3 when one can never be (e.g. a foreign
+            # OpenRGB.exe).
+            $notRemembered = Save-RememberedTakeover $findings $ConsentFile
+            if($notRemembered.Count -gt 0) { return 3 }
+            return 0
+        }
         if(@($findings | Where-Object { $_.conflict }).Count -gt 0) { return 3 }
         return 0
     }
 
-    #---- 2. explicit takeover gate -----------------------------------
-    if(-not (Assert-TakeoverConsent -Findings $findings -Consent $TakeOver)) {
+    #---- 2. explicit (or remembered) takeover gate --------------------
+    $remembered = @(Read-RememberedTakeover $ConsentFile)
+    if(-not (Assert-TakeoverConsent -Findings $findings -Consent $TakeOver `
+                 -Remembered $remembered)) {
         return 3
+    }
+    if(@($findings | Where-Object { $_.conflict }).Count -gt 0) {
+        if($RememberTakeOver) {
+            [void](Save-RememberedTakeover $findings $ConsentFile)
+        }
+        # The run state records a remembered takeover as a takeover.
+        $TakeOver = $true
     }
 
     $foreignPortOwner =
@@ -744,5 +870,6 @@ if($MyInvocation.InvocationName -ne '.') {
         -TakeOver $TakeOver -ScanOnly $ScanOnly -Elevated $Elevated `
         -HideWindows $HideWindows `
         -BackendWaitSeconds $BackendWaitSeconds -ProcessList $ProcessList `
-        -ListenerPidOverride $ListenerPidOverride)
+        -ListenerPidOverride $ListenerPidOverride `
+        -RememberTakeOver $RememberTakeOver -ForgetTakeOver $ForgetTakeOver)
 }
