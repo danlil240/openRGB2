@@ -2118,6 +2118,10 @@ int main()
            it applies, but persist_scene does NOT fire: an
            empty apply never clobbers the last good snapshot. */
         {
+            /* Drain the logo add's persist first: it runs on the
+               background writer, and counting before it lands
+               made this check flaky under load (CI -j 4). */
+            svc6.FlushPersistedScene();
             const int pc = persist_calls;
             r = svc6.Dispatch(MsgType::SetScene,
                 nlohmann::json::object({
