@@ -1587,6 +1587,88 @@ static void TestCompiledLook()
     CHECK(!dc.reason.empty());
 }
 
+/*---------------------------------------------------------*\
+|| T-restore: at engine start the scene is applied before   ||
+|| the wireless fans are detected. The persisted Animation  ||
+|| selection is refused then, and restored by Poll once the ||
+|| group connects - unless the user chose something else    ||
+|| in between.                                              ||
+\*---------------------------------------------------------*/
+
+static void TestRestoreWhenGroupAppears()
+{
+    const DeviceSnapshot ws = WirelessSnap();
+    const DeviceSnapshot wd = WiredSnap();
+    PersistedSceneMode saved;
+    saved.scene_key = "name:boot";
+    saved.mode      = PlaybackMode::AnimationPlayback;
+
+    {
+        Harness h;
+        h.backend.snaps = { wd };            /* fans not detected yet */
+        h.pipeline.RegisterDevice(wd);
+        h.backend.report.name  = "Direct";
+        h.backend.report.valid = true;
+        CHECK(h.ctl->RestoreSceneModes({ saved }) == 1);
+
+        h.scene = MakeScene("boot", "spectrum_cycle");
+        const PlaybackController::Result r = h.ctl->OnSceneApplied(h.scene);
+        CHECK(!r.accepted);
+        CHECK(r.reason.find("wireless group") != std::string::npos);
+        CHECK(h.backend.selects.empty());
+
+        /* Still no group: nothing is sent, however often Poll runs. */
+        for(int i = 0; i < 5; ++i)
+        {
+            h.Poll();
+        }
+        CHECK(h.backend.selects.empty());
+        CHECK(h.ctl->Status().mode == PlaybackMode::LiveEffects);
+
+        /* The group connects: the restore runs once and lands. */
+        h.backend.snaps = { ws, wd };
+        h.pipeline.RegisterDevice(ws);
+        h.now += std::chrono::seconds(2);
+        h.ctl->Poll(h.now);
+        CHECK(h.backend.selects.size() == 1);
+        CHECK(!h.backend.selects.empty() &&
+              h.backend.selects.back() == "Spectrum Cycle");
+        h.ReportPending();
+        h.Poll();
+        CHECK(h.ctl->Status().mode == PlaybackMode::AnimationPlayback);
+        CHECK(h.ctl->Status().upload == UploadState::Active);
+        for(int i = 0; i < 4; ++i)
+        {
+            h.Poll();
+        }
+        CHECK(h.backend.selects.size() == 1);   /* no repeat */
+    }
+
+    /* An explicit Live choice while waiting cancels the restore. */
+    {
+        Harness h;
+        h.backend.snaps = { wd };
+        h.pipeline.RegisterDevice(wd);
+        h.backend.report.name  = "Direct";
+        h.backend.report.valid = true;
+        h.ctl->RestoreSceneModes({ saved });
+        h.scene = MakeScene("boot", "spectrum_cycle");
+        CHECK(!h.ctl->OnSceneApplied(h.scene).accepted);
+
+        PlaybackParams params;
+        CHECK(h.ctl->Request(PlaybackMode::LiveEffects,
+                             PlaybackControl::Playing, params).accepted);
+        h.backend.snaps = { ws, wd };
+        h.pipeline.RegisterDevice(ws);
+        for(int i = 0; i < 5; ++i)
+        {
+            h.Poll();
+        }
+        CHECK(h.backend.selects.empty());
+        CHECK(h.ctl->Status().mode == PlaybackMode::LiveEffects);
+    }
+}
+
 int main()
 {
     TestLifecycle();
@@ -1605,6 +1687,7 @@ int main()
     TestFailedSwitchKeepsOwnership();
     TestRejectionDetail();
     TestCompiledLook();
+    TestRestoreWhenGroupAppears();
 
     std::printf("playback_test: %d checks, %d failures\n",
                 checks, failures);

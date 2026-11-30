@@ -331,6 +331,9 @@ PlaybackController::Result PlaybackController::Request(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         doc = deps_.scene ? deps_.scene() : nullptr;
+        /* An explicit choice replaces a restore still waiting
+           for the wireless group. */
+        restore_pending_ = false;
     }
     return RequestImpl(mode, control, params, doc);
 }
@@ -942,8 +945,18 @@ PlaybackController::Result PlaybackController::OnSceneApplied(
     }
     const Result r = RequestImpl(choice.mode, control,
                                  choice.params, doc);
+    /* A persisted Animation selection refused only because the
+       wireless group is not there yet stays wanted: Poll()
+       restores it when the group connects. */
+    bool await_group = false;
+    if(!r.accepted && choice.mode == PlaybackMode::AnimationPlayback)
+    {
+        DeviceSnapshot ws;
+        await_group = !FindWireless(ws);
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        restore_pending_   = await_group;
         last_apply_result_ = r;
         if(ovr_engaged_)
         {
@@ -1401,6 +1414,43 @@ void PlaybackController::Poll(TimePoint now)
         if(retry)
         {
             SetUserOverride(hold, blackout);
+            Changed();
+            return;   /* maintenance continues next tick */
+        }
+    }
+
+    /*---- Persisted-selection restore awaiting the group -----*\
+    || At engine start the scene is applied before the backend  ||
+    || has detected the wireless fans, so the persisted         ||
+    || Animation selection is refused ("no Lian Li wireless     ||
+    || group is connected"). Check once a second and re-run the ||
+    || same restore path when the group connects.               ||
+    \*---------------------------------------------------------*/
+    {
+        bool check = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if(restore_pending_ && !transition_ && !power_gate_ &&
+               !output_hold_ && now >= next_restore_check_)
+            {
+                check               = true;
+                next_restore_check_ = now + std::chrono::seconds(1);
+            }
+        }
+        DeviceSnapshot ws;
+        if(check && FindWireless(ws))
+        {
+            std::shared_ptr<const studio::SceneDocument> doc;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                restore_pending_ = false;
+                doc = deps_.scene ? deps_.scene() : nullptr;
+            }
+            if(doc)
+            {
+                OnSceneApplied(doc);   /* re-arms itself if the
+                                          group vanished again */
+            }
             Changed();
             return;   /* maintenance continues next tick */
         }

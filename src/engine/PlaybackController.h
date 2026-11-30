@@ -522,6 +522,14 @@ private:
     PlaybackControl    ovr_applied_      = PlaybackControl::Playing;
     bool               ovr_applied_valid_= false;
     bool               ovr_retry_        = false;
+    /* The scene's persisted Animation selection could not be
+       restored because no wireless group was connected yet
+       (engine start: the fans are detected after the scene is
+       applied). Poll() re-runs the restore once the group
+       appears; an explicit Request() or a new scene apply
+       cancels it. */
+    bool               restore_pending_  = false;
+    TimePoint          next_restore_check_{};
 
     /* The owned wireless group + its upload geometry. */
     bool               has_wireless_    = false;
