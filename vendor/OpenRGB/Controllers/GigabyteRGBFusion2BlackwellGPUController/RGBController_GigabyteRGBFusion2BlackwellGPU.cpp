@@ -45,6 +45,11 @@
 #define BWGPU_SETTLE_INTERVAL_MS  45
 #define BWGPU_REFRESH_MS          2000
 
+/* AORUS MASTER 5080 side logo: hardware zone, and the palette
+   size its streamed color is sent with (see SweepLocked). */
+#define BWGPU_MASTER_SIDE_LOGO_ZONE     3
+#define BWGPU_MASTER_SIDE_LOGO_PALETTE  8
+
 /**------------------------------------------------------------------*\
     @name Gigabyte Fusion 2 Blackwell GPU
     @category GPU
@@ -503,6 +508,8 @@ void RGBController_RGBFusion2BlackwellGPU::SweepLocked(bool throttle)
 {
     const TimePoint now = clock_fn();
 
+    controller->PollExperiment(now);
+
     /*---------------------------------------------------------*\
     | Diagnostic (flicker hunt): OPENRGB_BWGPU_MIN_INTERVAL_MS   |
     | drops whole sweeps that arrive closer than N ms. If the    |
@@ -714,8 +721,23 @@ void RGBController_RGBFusion2BlackwellGPU::SweepLocked(bool throttle)
                 const double v  = strtod(s, &end);
                 return (end != s && v > 0.0 && v <= 1.0) ? v : -1.0;
             }();
-            const double ref_alpha = (alpha_override > 0.0)
+            /* A held zone writes the exact current target: its
+               own hold already slows it, smoothing would only
+               add lag. */
+            /* AORUS MASTER 5080: the logos are written exact. Any
+               smoothing made them trail the lights around them in
+               a moving look (~277 ms with the single-LED constant,
+               still visible at the fan rings' ~104 ms), and with
+               the filter off they were in step and did not flicker
+               (hardware, 2026-11-30). The fan rings keep theirs. */
+            const bool   exact_logo = zone_leds == 1 &&
+                gpu_layout == RGB_FUSION2_BLACKWELL_GPU_AORUS_MASTER_5080_LAYOUT;
+            const double ref_alpha = (HoldMs(hardware_zone_idx) > 0)
+                                   ? 1.0
+                                   : (alpha_override > 0.0)
                                    ? alpha_override
+                                   : exact_logo
+                                   ? 1.0
                                    : (zone_leds > 1 ? BWGPU_SMOOTH_ALPHA
                                                     : BWGPU_SMOOTH_ALPHA_SINGLE);
 
@@ -790,6 +812,30 @@ void RGBController_RGBFusion2BlackwellGPU::SweepLocked(bool throttle)
             zone_config.numberOfColors = (uint8_t)zone_leds;
         }
 
+        /*---------------------------------------------------------*\
+        | AORUS MASTER 5080 side logo (HW zone 3), streamed: the    |
+        | firmware applies a base-color-only Static packet (SZ=0)   |
+        | to this zone only about once a second, trailing the       |
+        | stream, but applies a palette packet at once - the same   |
+        | packet shape that keeps the fan rings smooth. Send the    |
+        | logo's one color as a full palette. Measured on hardware  |
+        | 2026-11-30 with a 45 ms rainbow stream: SZ=0 stepped at   |
+        | ~1 Hz, SZ=8 was smooth and in step with the top logo,     |
+        | and the 0x16 register flickered. Non-Direct modes keep    |
+        | their single write.                                       |
+        \*---------------------------------------------------------*/
+        if(direct && !no_palette &&
+           gpu_layout == RGB_FUSION2_BLACKWELL_GPU_AORUS_MASTER_5080_LAYOUT &&
+           hardware_zone_idx == BWGPU_MASTER_SIDE_LOGO_ZONE &&
+           zone_config.numberOfColors == 0)
+        {
+            for(unsigned int i = 1; i < BWGPU_MASTER_SIDE_LOGO_PALETTE; i++)
+            {
+                zone_config.colors[i] = zone_config.colors[0];
+            }
+            zone_config.numberOfColors = BWGPU_MASTER_SIDE_LOGO_PALETTE;
+        }
+
         if(modes[active_mode].color_mode == MODE_COLORS_MODE_SPECIFIC)
         {
             for(uint8_t i = 0; i < zone_config.numberOfColors && i < 8; i++) // specific for MODE_COLORS_MODE_SPECIFIC
@@ -807,7 +853,27 @@ void RGBController_RGBFusion2BlackwellGPU::SweepLocked(bool throttle)
         const std::chrono::milliseconds refresh =
             (direct && !write_all) ? std::chrono::milliseconds(BWGPU_REFRESH_MS)
                                    : std::chrono::milliseconds(0);
-        controller->SetZoneIfChanged(hardware_zone_idx, modes[active_mode].value, zone_config, now, refresh);
+
+        /*---------------------------------------------------------*\
+        | Held zone (SetZoneHold): within the hold, skip the write   |
+        | and stay unsettled so the settle thread delivers the       |
+        | latest target once the hold expires.                       |
+        \*---------------------------------------------------------*/
+        const unsigned int hold_ms = HoldMs(hardware_zone_idx);
+        if(direct && !write_all && hold_ms > 0 &&
+           has_held_write[hardware_zone_idx] &&
+           now - held_write_at[hardware_zone_idx] < std::chrono::milliseconds(hold_ms))
+        {
+            any_unsettled = true;
+            continue;
+        }
+
+        if(controller->SetZoneIfChanged(hardware_zone_idx, modes[active_mode].value, zone_config, now, refresh)
+           && hold_ms > 0)
+        {
+            held_write_at[hardware_zone_idx]  = now;
+            has_held_write[hardware_zone_idx] = true;
+        }
     }
 
     unsettled = any_unsettled;
@@ -928,6 +994,25 @@ void RGBController_RGBFusion2BlackwellGPU::StopSettleThread()
     {
         settle_thread.join();
     }
+}
+
+unsigned int RGBController_RGBFusion2BlackwellGPU::HoldMs(uint8_t hardware_zone) const
+{
+    /* A running transport experiment overrides the built-in hold. */
+    const int experiment_hold = controller->ExperimentHoldMs(hardware_zone);
+    return experiment_hold >= 0 ? (unsigned int)experiment_hold
+                                : zone_hold_ms[hardware_zone];
+}
+
+void RGBController_RGBFusion2BlackwellGPU::SetZoneHold(uint8_t hardware_zone, unsigned int hold_ms)
+{
+    if(hardware_zone >= RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES)
+    {
+        return;
+    }
+    std::lock_guard<std::mutex> sweep_lock(sweep_mutex);
+    zone_hold_ms[hardware_zone]   = hold_ms;
+    has_held_write[hardware_zone] = false;
 }
 
 void RGBController_RGBFusion2BlackwellGPU::SetClockForTest(ClockFn test_clock)

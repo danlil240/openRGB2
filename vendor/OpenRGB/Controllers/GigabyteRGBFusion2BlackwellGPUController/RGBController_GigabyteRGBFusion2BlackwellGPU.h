@@ -50,6 +50,16 @@ public:
     \*-----------------------------------------------------*/
     void        SetClockForTest(ClockFn clock);
 
+    /*-----------------------------------------------------*\
+    | Per-hardware-zone minimum hold for streamed (Direct)  |
+    | writes (diagnostic; off by default). A held zone gets |
+    | at most one write per hold, always the exact current  |
+    | target (no smoothing lag), and a final write once the |
+    | hold expires. 0 = off. Set by tests and by the        |
+    | transport experiment file's hold= field.              |
+    \*-----------------------------------------------------*/
+    void        SetZoneHold(uint8_t hardware_zone, unsigned int hold_ms);
+
 private:
     RGBFusion2BlackwellGPUController* controller;
     uint8_t     gpu_layout;
@@ -72,6 +82,10 @@ private:
     bool                                force_write = false;
     bool                                unsettled   = false;
     bool                                throttle_dropped = false;   /* diagnostic throttle dropped a frame */
+    unsigned int                        HoldMs(uint8_t hardware_zone) const;
+    unsigned int                        zone_hold_ms[RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES] = {};
+    TimePoint                           held_write_at[RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES] = {};
+    bool                                has_held_write[RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES] = {};
     ClockFn                             clock_fn;
 
     /*-----------------------------------------------------*\

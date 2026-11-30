@@ -24,11 +24,84 @@ RGBFusion2BlackwellGPUController::RGBFusion2BlackwellGPUController(i2c_smbus_int
     this->dev           = dev;
     this->name          = dev_name;
     this->gpu_layout    = gpu_layout;
+
+    const char* exp_path = getenv("OPENRGB_BWGPU_EXPERIMENT_FILE");
+    if(exp_path != nullptr && *exp_path != '\0')
+    {
+        experiment_path = exp_path;
+    }
 }
 
 RGBFusion2BlackwellGPUController::~RGBFusion2BlackwellGPUController()
 {
 
+}
+
+void RGBFusion2BlackwellGPUController::PollExperiment(std::chrono::steady_clock::time_point now)
+{
+    if(experiment_path.empty())
+    {
+        return;
+    }
+    if(now >= experiment_checked &&
+       now - experiment_checked < std::chrono::milliseconds(250))
+    {
+        return;
+    }
+    experiment_checked = now;
+
+    ZoneExperiment next[RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES];
+
+    FILE* f = fopen(experiment_path.c_str(), "r");
+    if(f != nullptr)
+    {
+        char line[256];
+        while(fgets(line, sizeof(line), f) != nullptr)
+        {
+            ZoneExperiment e;
+            int            zone = -1;
+
+            for(char* tok = strtok(line, " \t\r\n"); tok != nullptr; tok = strtok(nullptr, " \t\r\n"))
+            {
+                char* eq = strchr(tok, '=');
+                if(eq == nullptr)
+                {
+                    continue;
+                }
+                *eq = '\0';
+                const int v = (int)strtol(eq + 1, nullptr, 0);
+
+                if(strcmp(tok, "zone") == 0)        zone      = v;
+                else if(strcmp(tok, "type") == 0)   e.type    = v;
+                else if(strcmp(tok, "mode") == 0)   e.mode    = v;
+                else if(strcmp(tok, "sz") == 0)     e.sz      = v;
+                else if(strcmp(tok, "speed") == 0)  e.speed   = v;
+                else if(strcmp(tok, "brt") == 0)    e.brt     = v;
+                else if(strcmp(tok, "repeat") == 0) e.repeat  = v;
+                else if(strcmp(tok, "hold") == 0)   e.hold_ms = v;
+            }
+
+            if(zone >= 0 && zone < RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES)
+            {
+                next[zone] = e;
+            }
+        }
+        fclose(f);
+    }
+
+    for(int z = 0; z < RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES; z++)
+    {
+        experiment[z] = next[z];
+    }
+}
+
+int RGBFusion2BlackwellGPUController::ExperimentHoldMs(uint8_t zone) const
+{
+    if(experiment_path.empty() || zone >= RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES)
+    {
+        return -1;
+    }
+    return experiment[zone].hold_ms;
 }
 
 std::string RGBFusion2BlackwellGPUController::GetDeviceLocation()
@@ -278,7 +351,28 @@ bool RGBFusion2BlackwellGPUController::SetZoneIfChanged(uint8_t zone, uint8_t mo
                                                         std::chrono::steady_clock::time_point now,
                                                         std::chrono::milliseconds refresh)
 {
-    const uint8_t type = ResolveTransport(mode, zone_config);
+    uint8_t type   = ResolveTransport(mode, zone_config);
+    int     repeat = 1;
+
+    /* Diagnostic transport experiment (PollExperiment). */
+    if(!experiment_path.empty() && zone < RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES)
+    {
+        const ZoneExperiment& e = experiment[zone];
+        if(e.type  >= 0) type                  = (uint8_t)e.type;
+        if(e.mode  >= 0) mode                  = (uint8_t)e.mode;
+        if(e.speed >= 0) zone_config.speed     = (uint8_t)e.speed;
+        if(e.brt   >= 0) zone_config.brightness = (uint8_t)e.brt;
+        if(e.sz > 0 && zone_config.numberOfColors == 0)
+        {
+            const int sz = e.sz > 8 ? 8 : e.sz;
+            for(int i = 1; i < sz; i++)
+            {
+                zone_config.colors[i] = zone_config.colors[0];
+            }
+            zone_config.numberOfColors = (uint8_t)sz;
+        }
+        if(e.repeat > 1) repeat = e.repeat > 4 ? 4 : e.repeat;
+    }
 
     uint8_t   zone_pkt[64];
     const int palette_pos = BuildPacket(type, zone, mode, zone_config, zone_pkt);
@@ -292,6 +386,9 @@ bool RGBFusion2BlackwellGPUController::SetZoneIfChanged(uint8_t zone, uint8_t mo
         return false;
     }
 
-    WritePacket(zone, zone_pkt, palette_pos, zone_config, now);
+    for(int i = 0; i < repeat; i++)
+    {
+        WritePacket(zone, zone_pkt, palette_pos, zone_config, now);
+    }
     return true;
 }
