@@ -10,6 +10,7 @@
 #include "LianLiWirelessTransport.h"
 #include "LianLiWirelessDiagnostics.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -415,16 +416,29 @@ bool LianLiWirelessUsbLink::PollDiscovery(std::vector<uint8_t>& out)
     }
 
     /*---------------------------------------------------------*\
-    | The reply is a burst of 64-byte chunks; silence ends it.  |
-    | An empty burst is a valid "table empty" answer, not an    |
-    | error.                                                    |
+    | The reply is a burst of 64-byte chunks. Each read asks    |
+    | for one USB packet: a bulk read ends early only on a      |
+    | short packet, so a larger request held a full 64-byte     |
+    | packet until its timeout (~100 ms per poll, P-12).        |
+    |                                                           |
+    | The reply states its own length — SEND_RF, a record      |
+    | count, two more header bytes, then 42-byte records (see   |
+    | ParseDiscoveryResponse) — so once that header is in, the  |
+    | read stops at the stated length instead of waiting out a  |
+    | trailing silence. Bytes past it (padding, or records past |
+    | a clamped count) are drained by the next flush. Without   |
+    | the header, silence still ends the burst. An empty burst  |
+    | is a valid "table empty" answer, not an error.            |
     \*---------------------------------------------------------*/
-    uint8_t buf[DISCOVERY_CAPACITY];
+    uint8_t buf[USB_CHUNK_SIZE];
     out.reserve(DISCOVERY_CAPACITY);
-    unsigned timeout = REPLY_FIRST_MS;
-    while(out.size() < DISCOVERY_CAPACITY)
+    unsigned timeout  = REPLY_FIRST_MS;
+    size_t   expected = 0;          /* 0 = unknown: read until silence */
+    while(out.size() < (size_t)DISCOVERY_CAPACITY)
     {
-        int n = ReadSome(rx, buf, (int)sizeof(buf) - (int)out.size(), timeout);
+        const int capacity = (int)std::min<size_t>(sizeof(buf),
+                                                   DISCOVERY_CAPACITY - out.size());
+        int n = ReadSome(rx, buf, capacity, timeout);
         if(n < 0)
         {
             out.clear();
@@ -436,6 +450,15 @@ bool LianLiWirelessUsbLink::PollDiscovery(std::vector<uint8_t>& out)
         }
         out.insert(out.end(), buf, buf + n);
         timeout = REPLY_NEXT_MS;
+
+        if(expected == 0 && out.size() >= 2 && out[0] == USB_CMD_SEND_RF)
+        {
+            expected = 4 + RECORD_SIZE * std::min<size_t>(out[1], MAX_DISCOVERY_RECORDS);
+        }
+        if(expected != 0 && out.size() >= expected)
+        {
+            break;
+        }
     }
     Diagnostics::Get().RecordUsbRead(
         (uint64_t)std::chrono::duration_cast<std::chrono::microseconds>(

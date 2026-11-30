@@ -18,6 +18,7 @@
 #include "LianLiWirelessProtocol.h"
 #include "fake_libusb.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -189,19 +190,22 @@ static void TestPollDiscoveryReadsBurstUntilSilence()
         CHECK(w[0].data.size() == USB_CHUNK_SIZE);
         CHECK(w[0].data[0] == USB_CMD_SEND_RF && w[0].data[1] == 1);
     }
-    /* Reads today: one silent flush read, then three data reads
-       and one terminating silent read. Capacity shrinks by what
-       has arrived (512, 448, 384, 320); the first wait is 100 ms
-       and every later one 20 ms. P-12 revisits this budget. */
+    /* No SEND_RF header in the first chunk: the reply's length is
+       unknown, so silence ends it. One silent flush read, then
+       three 64-byte data reads and one terminating silent read;
+       the first wait is 100 ms and every later one 20 ms. Data
+       reads ask for one USB packet each (P-12 step 3): a bulk read
+       ends early only on a short packet, so a larger request held
+       a full 64-byte packet until the timeout. */
     const std::vector<fu::Transfer> r = rx.Reads();
     CHECK(r.size() == 5);
     if(r.size() == 5)
     {
         CHECK(r[0].timeout_ms == 10 && r[0].length == 512);
-        CHECK(r[1].timeout_ms == 100 && r[1].length == 512);
-        CHECK(r[2].timeout_ms == 20  && r[2].length == 448);
-        CHECK(r[3].timeout_ms == 20  && r[3].length == 384);
-        CHECK(r[4].timeout_ms == 20  && r[4].length == 320);
+        CHECK(r[1].timeout_ms == 100 && r[1].length == 64);
+        CHECK(r[2].timeout_ms == 20  && r[2].length == 64);
+        CHECK(r[3].timeout_ms == 20  && r[3].length == 64);
+        CHECK(r[4].timeout_ms == 20  && r[4].length == 64);
         CHECK(r[4].rc == LIBUSB_ERROR_TIMEOUT);
     }
     CHECK(fu::Dev(b.tx).log.empty());              /* TX untouched */
@@ -215,6 +219,87 @@ static void TestPollDiscoveryReadsBurstUntilSilence()
     fu::QueueReply(b.rx, std::vector<uint8_t>(20, 0x5A), LIBUSB_ERROR_TIMEOUT);
     CHECK(link.PollDiscovery(out));
     CHECK(out.size() == 20);
+}
+
+/* A discovery reply as the RX dongle sends it: SEND_RF, the record
+   count, two more header bytes, then 42-byte records, split into
+   64-byte chunks (the last one zero-padded to a full packet). */
+static std::vector<std::vector<uint8_t>> DiscoveryChunks(uint8_t count_byte,
+                                                         size_t   records)
+{
+    std::vector<uint8_t> payload(4 + RECORD_SIZE * records, 0x00);
+    payload[0] = USB_CMD_SEND_RF;
+    payload[1] = count_byte;
+    for(size_t i = 4; i < payload.size(); ++i)
+    {
+        payload[i] = (uint8_t)(0x40 + i % 64);
+    }
+    std::vector<std::vector<uint8_t>> chunks;
+    for(size_t off = 0; off < payload.size(); off += USB_CHUNK_SIZE)
+    {
+        std::vector<uint8_t> c(USB_CHUNK_SIZE, 0x00);
+        const size_t n = std::min(USB_CHUNK_SIZE, payload.size() - off);
+        std::memcpy(c.data(), payload.data() + off, n);
+        chunks.push_back(c);
+    }
+    return chunks;
+}
+
+/* Polls once with `chunks` queued as the reply (plus `extra` more
+   chunks after them) and checks the reads: one flush read, then
+   exactly `data_reads` 64-byte data reads and NO terminating silent
+   read -- the header's record count bounds the reply. */
+static void CheckBoundedPoll(uint8_t count_byte, size_t records,
+                             size_t data_reads, size_t extra)
+{
+    const Bus b = FreshBus();
+    LianLiWirelessUsbLink link;
+    const std::vector<std::vector<uint8_t>> chunks = DiscoveryChunks(count_byte, records);
+    for(const std::vector<uint8_t>& c : chunks)
+    {
+        fu::QueueReply(b.rx, c);
+    }
+    for(size_t i = 0; i < extra; ++i)
+    {
+        fu::QueueReply(b.rx, std::vector<uint8_t>(USB_CHUNK_SIZE, 0x77));
+    }
+
+    std::vector<uint8_t> out;
+    CHECK(link.PollDiscovery(out));
+    CHECK(out.size() == data_reads * USB_CHUNK_SIZE);
+    CHECK(out.size() >= 4 + RECORD_SIZE * std::min<size_t>(count_byte, MAX_DISCOVERY_RECORDS));
+    CHECK(!out.empty() && out[0] == USB_CMD_SEND_RF && out[1] == count_byte);
+
+    const std::vector<fu::Transfer> r = fu::Dev(b.rx).Reads();
+    CHECK(r.size() == 1 + data_reads);
+    for(size_t i = 1; i < r.size(); ++i)
+    {
+        CHECK(r[i].length == (int)USB_CHUNK_SIZE);
+        CHECK(r[i].rc == LIBUSB_SUCCESS);           /* never waits out silence */
+    }
+    CHECK(fu::Dev(b.rx).reads_queue.size()
+          == chunks.size() + extra - data_reads);   /* left for the next flush */
+}
+
+static void TestPollDiscoveryStopsAtHeaderLength()
+{
+    CheckBoundedPoll(0,  0,  1, 1);   /* empty table: 4 bytes, 1 read      */
+    CheckBoundedPoll(1,  1,  1, 1);   /* 46 bytes fit the first packet     */
+    CheckBoundedPoll(2,  2,  2, 1);   /* 88 bytes: two packets             */
+    CheckBoundedPoll(10, 10, 7, 1);   /* 424 bytes: seven packets          */
+    CheckBoundedPoll(12, 10, 7, 1);   /* count clamps to 10 records        */
+
+    /* Header promises 3 records (130 bytes) but only one packet
+       comes: silence still ends the read, with what arrived. */
+    const Bus b = FreshBus();
+    LianLiWirelessUsbLink link;
+    fu::QueueReply(b.rx, DiscoveryChunks(3, 3)[0]);
+    std::vector<uint8_t> out;
+    CHECK(link.PollDiscovery(out));
+    CHECK(out.size() == USB_CHUNK_SIZE);
+    const std::vector<fu::Transfer> r = fu::Dev(b.rx).Reads();
+    CHECK(r.size() == 3);
+    CHECK(!r.empty() && r.back().rc == LIBUSB_ERROR_TIMEOUT && r.back().timeout_ms == 20);
 }
 
 static void TestPollDiscoveryStopsAtCapacity()
@@ -483,6 +568,7 @@ int main()
     TestCountDongles();
     TestReadMasterMacOpensAndQueries();
     TestPollDiscoveryReadsBurstUntilSilence();
+    TestPollDiscoveryStopsAtHeaderLength();
     TestPollDiscoveryStopsAtCapacity();
     TestSendChunksWritesEveryChunk();
     TestDestructorReleasesAndCloses();

@@ -1,6 +1,21 @@
 # P-12: Lian Li discovery polling costs 30–130 ms of link time per poll
 
-Status: steps 1–2 implemented on `perf/p-12-lianli-poll-cost` (not merged); steps 3–4 wait for P-13, step 5 is a hardware measurement · Size: M · Source: audit 2026-11-28 P-12
+Status: steps 1–2 merged (with P-13); step 3 implemented on `fix/lianli-poll-length-bounded` and measured on hardware (2026-11-30, below); step 4 open · Size: M · Source: audit 2026-11-28 P-12
+
+**Step 3 result (2026-11-30, one SL V3 wireless setup, `OPENRGB_LIANLI_TRACE`).**
+Before: each poll took 131–141 ms (median 132 ms). Uploads ran at 28.8/s, and over 162 s
+there were 163 frame gaps above 60 ms, with the largest at 171 ms: the visible once-a-second step.
+After: each poll takes 21–23 ms (median 22 ms: the 10 ms flush plus the reply). Uploads run at
+32.9/s, and over 32 s there were no gaps above 60 ms; the largest was 59 ms and p99 was 50 ms.
+The 512-byte read ended early only on a short packet, so a full 64-byte reply packet
+waited out the 100 ms first-read timeout. The new read asks for one 64-byte packet at a
+time and stops at the length the reply header states. The user confirmed on hardware
+that the fans now move smoothly.
+
+During the measurement the TX dongle wedged after several forced stack kills: uploads
+succeeded on USB, but the fans' sighting `effect_id` stayed `00000000` on both the old
+and new read paths. A replug of both dongles cleared it. `OPENRGB_LIANLI_STREAM_MS`
+(diagnostic, read in the detector) overrides the 25 ms upload gap for pacing tests.
 
 ## Goal
 
@@ -86,7 +101,7 @@ frame trigger a poll. Live-effect uploads then get the link time back.
 2. Add the shared reply in `ObservingLink`. Test (`service_pending_test` style):
    three groups and one `StepAll` with all of them due. The inner link sees one
    `PollDiscovery`, and a generation bump invalidates the cache.
-3. Add the length-bounded read. Test: needs P-13's libusb stub. Script chunks for
+3. **Done 2026-11-30** (`TestPollDiscoveryStopsAtHeaderLength`). Add the length-bounded read. Test: needs P-13's libusb stub. Script chunks for
    0, 1 and 10 records and a missing header, and assert the bytes returned and
    the number of reads.
 4. Flush tuning, only after step 5's numbers. Test: the same stub, checking that
