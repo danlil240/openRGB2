@@ -142,6 +142,21 @@ set_tests_properties(blackwell_gpu_packet_test PROPERTIES
     LABELS backend
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# Device reference a controller packet thread hands to the request
+# handlers (header-only; the re-registered keyboard regression).
+add_executable(network_device_ref_test
+    network_device_ref_test.cpp)
+
+target_include_directories(network_device_ref_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/vendor/OpenRGB)
+
+target_compile_definitions(network_device_ref_test PRIVATE NDEBUG)
+
+add_test(NAME network_device_ref_test COMMAND network_device_ref_test)
+set_tests_properties(network_device_ref_test PROPERTIES
+    LABELS backend
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
 # Skew-harness aggregation layer (pure math, header-only).
 add_executable(skew_stats_test
     skew_stats_test.cpp)

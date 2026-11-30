@@ -16,6 +16,7 @@
 #include "LianLiWirelessDiagnostics.h"
 #include "LogManager.h"
 #include "NetworkServer.h"
+#include "NetworkServerDeviceRef.h"
 #include "RGBController_LianLiWireless.h"
 #include "playback/PlaybackLoop.h"
 #include "StringUtils.h"
@@ -1103,26 +1104,35 @@ void NetworkServer::ControllerListenThread(NetworkServerControllerThread* this_t
 
                 controller_ids_mutex.lock_shared();
 
+                /*-----------------------------------------*\
+                | The handlers read their device argument   |
+                | as an ID for protocol >= 6 clients and as |
+                | a list index for older ones; a device     |
+                | that re-registered has a new ID at its    |
+                | old index (NetworkServerDeviceRef.h).     |
+                \*-----------------------------------------*/
+                const unsigned int dev_ref = NetworkServerQueuedDeviceRef(queue_entry.client_info->client_protocol_version, this_thread->id, this_thread->index);
+
                 switch(queue_entry.header.pkt_id)
                 {
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATELEDS:
-                        status = ProcessRequest_RGBController_UpdateLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id);
+                        status = ProcessRequest_RGBController_UpdateLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATEZONELEDS:
-                        status = ProcessRequest_RGBController_UpdateZoneLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id);
+                        status = ProcessRequest_RGBController_UpdateZoneLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATEMODE:
-                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id, false);
+                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref, false);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_SAVEMODE:
-                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id, true);
+                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref, true);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATEZONEMODE:
-                        status = ProcessRequest_RGBController_UpdateZoneMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id);
+                        status = ProcessRequest_RGBController_UpdateZoneMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref);
                         break;
 
                     case NET_PACKET_ID_LIANLI_WIRELESS_UPLOAD_LOOP:
