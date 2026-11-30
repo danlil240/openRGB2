@@ -1669,6 +1669,71 @@ static void TestRestoreWhenGroupAppears()
     }
 }
 
+/* Editing a compiled look's timing past the loop limit drops the
+   scene to Live, but the scene's Animation choice is kept: the
+   next edit that loops again uploads by itself. */
+static void TestChoiceSurvivesUnloopableEdit()
+{
+    DeviceSnapshot ws = WirelessSnap();
+    ws.modes.push_back(kCompiledLoopModeName);
+    const DeviceSnapshot wd = WiredSnap();
+    PlaybackParams params;
+
+    {
+        Harness h;
+        h.backend.snaps = { ws, wd };
+        h.scene = WaveScene(0.5f);
+        CHECK(h.ctl->Request(PlaybackMode::AnimationPlayback,
+                             PlaybackControl::Playing, params).accepted);
+        h.ReportPreset(kCompiledLoopModeName, 0);
+        h.Poll();
+        CHECK(h.ctl->CompiledActive());
+        CHECK(h.backend.upload_calls == 1);
+
+        /* 1 m at 0.04 m/s is a 25 s cycle: over the 20 s limit. */
+        h.scene = WaveScene(0.04f);
+        CHECK(!ClassifyScenePlayback(h.scene.get()).caps.animation_playback);
+        h.ctl->OnSceneApplied(h.scene);
+        h.Poll();
+        CHECK(h.ctl->Status().mode == PlaybackMode::LiveEffects);
+        CHECK(h.backend.upload_calls == 1);
+
+        /* A timing that loops again: uploaded without a request. */
+        h.scene = WaveScene(0.5f);
+        h.ctl->OnSceneApplied(h.scene);
+        CHECK(h.backend.upload_calls == 2);
+        h.ReportPreset(kCompiledLoopModeName, 0);
+        h.Poll();
+        CHECK(h.ctl->Status().mode == PlaybackMode::AnimationPlayback);
+        CHECK(h.ctl->CompiledActive());
+    }
+
+    /* Choosing Live while the look cannot loop is the user's
+       choice: a later valid timing stays Live. */
+    {
+        Harness h;
+        h.backend.snaps = { ws, wd };
+        h.scene = WaveScene(0.5f);
+        CHECK(h.ctl->Request(PlaybackMode::AnimationPlayback,
+                             PlaybackControl::Playing, params).accepted);
+        h.ReportPreset(kCompiledLoopModeName, 0);
+        h.Poll();
+
+        h.scene = WaveScene(0.04f);
+        h.ctl->OnSceneApplied(h.scene);
+        h.Poll();
+        CHECK(h.ctl->Request(PlaybackMode::LiveEffects,
+                             PlaybackControl::Playing, params).accepted);
+        h.Poll();
+
+        h.scene = WaveScene(0.5f);
+        h.ctl->OnSceneApplied(h.scene);
+        h.Poll();
+        CHECK(h.backend.upload_calls == 1);
+        CHECK(h.ctl->Status().mode == PlaybackMode::LiveEffects);
+    }
+}
+
 int main()
 {
     TestLifecycle();
@@ -1688,6 +1753,7 @@ int main()
     TestRejectionDetail();
     TestCompiledLook();
     TestRestoreWhenGroupAppears();
+    TestChoiceSurvivesUnloopableEdit();
 
     std::printf("playback_test: %d checks, %d failures\n",
                 checks, failures);

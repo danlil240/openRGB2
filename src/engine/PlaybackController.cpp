@@ -920,10 +920,13 @@ PlaybackController::Result PlaybackController::OnSceneApplied(
        document's capabilities falls back to live — the
        persisted choice is kept so a qualifying reload can
        still restore it. */
+    const PerScene wanted = choice;
+    bool fell_back = false;
     if(choice.mode == PlaybackMode::AnimationPlayback &&
        !ClassifyScenePlayback(doc.get()).caps.animation_playback)
     {
         choice.mode = PlaybackMode::LiveEffects;
+        fell_back   = true;
     }
     /* The Result is surfaced, never dropped (F03): a rejected
        re-apply (persisted preset no longer qualifies, the
@@ -958,6 +961,17 @@ PlaybackController::Result PlaybackController::OnSceneApplied(
         std::lock_guard<std::mutex> lock(mutex_);
         restore_pending_   = await_group;
         last_apply_result_ = r;
+        if(fell_back)
+        {
+            /* The fallback above is not the user's choice: the
+               request just recorded Live for this scene, so put
+               the scene's own selection back. An edit that
+               qualifies again (a look sped back up under the
+               loop limit) then restores Animation by itself. */
+            per_scene_[key] = wanted;
+            TouchSceneLocked(key);
+            modes_dirty_ = true;
+        }
         if(ovr_engaged_)
         {
             ovr_prior_         = PlaybackControl::Playing;
