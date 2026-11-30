@@ -118,6 +118,17 @@ static void Frame(RGBController_RGBFusion2BlackwellGPU& dev, long long dt_ms = 4
     dev.DeviceUpdateLEDs();
 }
 
+/* Paint the whole Right Fan ring (LEDs 0-7, hardware zone 0) one
+   color. On the 5080 MASTER the logos are written exact, so the
+   smoothing scenarios drive the filter through a fan ring. */
+static void SetRing0(RGBController_RGBFusion2BlackwellGPU& dev, RGBColor c)
+{
+    for(unsigned int i = 0; i < 8; i++)
+    {
+        dev.SetColor(i, c);
+    }
+}
+
 static void Converge(RGBController_RGBFusion2BlackwellGPU& dev)
 {
     for(int f = 0; f < 80; f++)
@@ -290,7 +301,20 @@ int main()
        fan palette. HW zone 5 mirrors UI zone 4 (Top Logo). */
     if(bus.Count() >= 6)
     {
-        CheckPacket(bus, 3, 3, 0, side_logo, true);
+        /* The side logo streams as an 8-entry palette of its one
+           color: the firmware applies SZ=0 only about once a second. */
+        CheckPacket(bus, 3, 3, 8, side_logo, true);
+        {
+            const u8* p3 = bus.Latest(3);
+            bool all = p3 != nullptr;
+            for(int slot = 0; all && slot < 8; ++slot)
+            {
+                all = p3[11 + slot * 3]     == RGBGetRValue(side_logo) &&
+                      p3[11 + slot * 3 + 1] == RGBGetGValue(side_logo) &&
+                      p3[11 + slot * 3 + 2] == RGBGetBValue(side_logo);
+            }
+            CHECK(all, "side logo palette repeats its one color in all 8 slots");
+        }
         CheckPacket(bus, 4, 4, 0, top_logo,  true);
         CheckPacket(bus, 5, 5, 0, top_logo,  true);
     }
@@ -334,7 +358,7 @@ int main()
     CHECK(bus.Count() == 6, "uniform frame still writes 6 packets");
     for(uint8_t z = 0; z < bus.Count() && z < 6; z++)
     {
-        CheckPacket(bus, z, z, 0, flat, true);
+        CheckPacket(bus, z, z, z == 3 ? 8 : 0, flat, true);   /* side logo: palette */
     }
 
     /*-----------------------------------------------------*\
@@ -379,22 +403,21 @@ int main()
     Converge(dev);
     FullFrame(dev, bus);
     CHECK(bus.Count() == 6, "baseline frame writes every zone");
-    CheckPacket(bus, 3, 3, 0, base, true);
+    CheckPacket(bus, 3, 3, 8, base, true);
     bus.Clear();
 
-    dev.SetColor(24, ToRGBColor(150, 90, 90));
-    dev.SetColor(25, ToRGBColor(150, 90, 90));
+    SetRing0(dev, ToRGBColor(150, 90, 90));
     Frame(dev);
-    CHECK(bus.Count() == 3, "first step writes only the changed zones (3, 4, 5)");
+    CHECK(bus.Count() == 1, "first step writes only the changed zone (0)");
     {
-        const u8* p3 = bus.Latest(3);
-        CHECK(p3 != nullptr, "zone 3 written");
+        const u8* p3 = bus.Latest(0);
+        CHECK(p3 != nullptr, "fan zone 0 written");
         if(p3 != nullptr)
         {
             char msg[128];
-            /* Single-LED zone alpha is 0.15 per 45 ms: 90 + 60*0.15 = 99 */
-            snprintf(msg, sizeof(msg), "zone 3 step 1 smoothed toward target, got %u", p3[5]);
-            CHECK(p3[5] > 95 && p3[5] < 103, msg);
+            /* Fan-ring alpha is 0.35 per 45 ms: 90 + 60*0.35 = 111 */
+            snprintf(msg, sizeof(msg), "fan zone 0 step 1 smoothed toward target, got %u", p3[5]);
+            CHECK(p3[5] > 107 && p3[5] < 115, msg);
             CHECK(p3[5] != 150, "first step does not land on target");
         }
     }
@@ -402,14 +425,14 @@ int main()
 
     Frame(dev);
     {
-        const u8* p3 = bus.Latest(3);
-        CHECK(p3 != nullptr, "zone 3 written on step 2");
+        const u8* p3 = bus.Latest(0);
+        CHECK(p3 != nullptr, "fan zone 0 written on step 2");
         if(p3 != nullptr)
         {
             char msg[128];
-            /* 99 + 51*0.15 ~= 107 */
-            snprintf(msg, sizeof(msg), "zone 3 step 2 converges further, got %u", p3[5]);
-            CHECK(p3[5] > 103 && p3[5] < 112, msg);
+            /* 111 + 39*0.35 ~= 125 */
+            snprintf(msg, sizeof(msg), "fan zone 0 step 2 converges further, got %u", p3[5]);
+            CHECK(p3[5] > 120 && p3[5] < 130, msg);
         }
     }
     bus.Clear();
@@ -420,21 +443,21 @@ int main()
     \*-----------------------------------------------------*/
     Converge(dev);
     bus.Clear();
-    dev.SetColor(24, ToRGBColor(152, 92, 92));
+    SetRing0(dev, ToRGBColor(152, 92, 92));
     Frame(dev);
     {
         /* Either the rounded wire value did not move at all (the
            packet is suppressed as unchanged) or it moved by one. */
-        const u8* p3 = bus.Latest(3);
+        const u8* p3 = bus.Latest(0);
         if(p3 != nullptr)
         {
             char msg[128];
-            snprintf(msg, sizeof(msg), "zone 3 jitter attenuated, got %u", p3[5]);
+            snprintf(msg, sizeof(msg), "fan zone 0 jitter attenuated, got %u", p3[5]);
             CHECK(p3[5] >= 150 && p3[5] <= 151, msg);
         }
         else
         {
-            CHECK(true, "zone 3 jitter attenuated below one wire step");
+            CHECK(true, "fan zone 0 jitter attenuated below one wire step");
         }
     }
     bus.Clear();
@@ -451,12 +474,12 @@ int main()
     Settle(dev);
     bus.Clear();
 
-    dev.SetColor(24, ToRGBColor(255, 255, 255));
+    SetRing0(dev, ToRGBColor(255, 255, 255));
     Frame(dev);
     {
-        const u8* p3 = bus.Latest(3);
+        const u8* p3 = bus.Latest(0);
         CHECK(p3 != nullptr && p3[5] > 0 && p3[5] < 255,
-              "single frame leaves the logo at an intermediate value");
+              "single frame leaves the ring at an intermediate value");
     }
 
     int settle_steps = 0;
@@ -470,11 +493,11 @@ int main()
         snprintf(msg, sizeof(msg), "settle converges in bounded steps (%d)", settle_steps);
         CHECK(settle_steps > 0 && settle_steps < 200, msg);
 
-        const u8* p3 = bus.Latest(3);
-        CHECK(p3 != nullptr, "zone 3 written while settling");
+        const u8* p3 = bus.Latest(0);
+        CHECK(p3 != nullptr, "fan zone 0 written while settling");
         if(p3 != nullptr)
         {
-            snprintf(msg, sizeof(msg), "settled logo reaches exact white, got %u,%u,%u", p3[5], p3[6], p3[7]);
+            snprintf(msg, sizeof(msg), "settled ring reaches exact white, got %u,%u,%u", p3[5], p3[6], p3[7]);
             CHECK(p3[5] == 255 && p3[6] == 255 && p3[7] == 255, msg);
         }
     }
@@ -488,26 +511,26 @@ int main()
     | 100 ms steps do (response independent of call rate).  |
     \*-----------------------------------------------------*/
     {
-        dev.SetColor(24, ToRGBColor(0, 0, 0));
+        SetRing0(dev, ToRGBColor(0, 0, 0));
         Converge(dev);
         Settle(dev);
 
-        dev.SetColor(24, ToRGBColor(200, 200, 200));
+        SetRing0(dev, ToRGBColor(200, 200, 200));
         bus.Clear();
         Frame(dev, 300);
-        const u8* one = bus.Latest(3);
+        const u8* one = bus.Latest(0);
         const int v_one = one != nullptr ? one[5] : -1;
 
-        dev.SetColor(24, ToRGBColor(0, 0, 0));
+        SetRing0(dev, ToRGBColor(0, 0, 0));
         Converge(dev);
         Settle(dev);
 
-        dev.SetColor(24, ToRGBColor(200, 200, 200));
+        SetRing0(dev, ToRGBColor(200, 200, 200));
         bus.Clear();
         Frame(dev, 100);
         Frame(dev, 100);
         Frame(dev, 100);
-        const u8* three = bus.Latest(3);
+        const u8* three = bus.Latest(0);
         const int v_three = three != nullptr ? three[5] : -1;
 
         char msg[128];
@@ -592,7 +615,7 @@ int main()
         CHECK(bus.Count() == 6, "concurrent updates leave a consistent full frame");
         for(uint8_t z = 0; z < bus.Count() && z < 6; z++)
         {
-            CheckPacket(bus, z, z, 0, ToRGBColor(10, 20, 30), true);
+            CheckPacket(bus, z, z, z == 3 ? 8 : 0, ToRGBColor(10, 20, 30), true);
         }
     }
 
@@ -603,7 +626,7 @@ int main()
     | mode packet and can restart the hardware effect.      |
     \*-----------------------------------------------------*/
     {
-        dev.SetColor(24, ToRGBColor(200, 10, 10));
+        SetRing0(dev, ToRGBColor(200, 10, 10));
         Frame(dev);
         CHECK(dev.SettleStep(), "Direct change leaves the filter unsettled");
 
@@ -638,7 +661,7 @@ int main()
     const RGBColor dark = ToRGBColor(6, 6, 6);
     for(uint8_t z = 0; z < bus.Count() && z < 6; z++)
     {
-        CheckPacket(bus, z, z, 0, dark, true);
+        CheckPacket(bus, z, z, z == 3 ? 8 : 0, dark, true);
     }
 
     /* The Direct-register encoder sends colors exactly as
@@ -729,7 +752,10 @@ int main()
         live.SetActiveMode(live_direct);
         DrainModeWrites(live_bus);
 
-        live.SetColor(24, ToRGBColor(255, 255, 255));
+        for(unsigned int i = 0; i < 8; i++)
+        {
+            live.SetColor(i, ToRGBColor(255, 255, 255));
+        }
         live.UpdateLEDs();
 
         bool reached = false;
@@ -737,15 +763,100 @@ int main()
         while(!reached && std::chrono::steady_clock::now() < deadline)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            const u8* p3 = live_bus.Latest(3);
+            const u8* p3 = live_bus.Latest(0);
             reached = (p3 != nullptr && p3[5] == 255 && p3[6] == 255 && p3[7] == 255);
         }
-        CHECK(reached, "settle thread converges the logo without further frames");
+        CHECK(reached, "settle thread converges the ring without further frames");
 
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         live_bus.Clear();
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
         CHECK(live_bus.Count() == 0, "settle thread goes quiet once converged");
+    }
+
+    /* Scenario: 5080 MASTER logos are written exact (no smoothing).
+       Both showed about 0.28 s of lag behind the Lian Li fans with
+       the filter and none without it, and did not flicker (hardware,
+       2026-11-30): one frame lands the target on zones 3, 4 and 5. */
+    {
+        dev.SetActiveMode(direct_idx);
+        DrainModeWrites(bus);
+        dev.SetAllColors(ToRGBColor(90, 90, 90));
+        Converge(dev);
+        Settle(dev);
+        bus.Clear();
+
+        dev.SetColor(24, ToRGBColor(150, 20, 220));
+        dev.SetColor(25, ToRGBColor(30, 200, 60));
+        Frame(dev);
+        const u8* p3 = bus.Latest(3);
+        const u8* p4 = bus.Latest(4);
+        const u8* p5 = bus.Latest(5);
+        CHECK(bus.Count() == 3, "logo change writes zones 3, 4 and 5 only");
+        CHECK(p3 != nullptr && p3[5] == 150 && p3[6] == 20 && p3[7] == 220,
+              "side logo lands on its target in one frame");
+        CHECK(p4 != nullptr && p4[5] == 30 && p4[6] == 200 && p4[7] == 60 &&
+              p5 != nullptr && p5[5] == 30 && p5[6] == 200 && p5[7] == 60,
+              "top logo lands on its target in one frame");
+        CHECK(!dev.SettleStep(), "exact logos leave nothing to settle");
+    }
+
+    /*-----------------------------------------------------*\
+    | Scenario: side-logo hold (HW zone 3, 500 ms). The     |
+    | firmware shows a held color but not a fast stream: a  |
+    | 45 ms stream reaches zone 3 at most once per hold,    |
+    | always with the exact current target (no smoothing),  |
+    | while the fan zones keep their per-frame writes; once |
+    | the stream stops, settling delivers the final target. |
+    \*-----------------------------------------------------*/
+    {
+        dev.SetActiveMode(direct_idx);
+        DrainModeWrites(bus);
+        dev.SetZoneHold(3, 500);
+        dev.SetAllColors(ToRGBColor(0, 0, 0));
+        Converge(dev);
+        Settle(dev);
+        bus.Clear();
+
+        size_t zone3 = 0, zone0 = 0;
+        bool   exact = true;
+        for(int f = 0; f < 44; ++f)              /* 44 x 45 ms ~= 2 s */
+        {
+            const unsigned char v = (unsigned char)(10 + f * 5);
+            dev.SetColor(24, ToRGBColor(v, 0, 0));
+            dev.SetColor(0,  ToRGBColor(v, 0, 0));
+            const size_t before = bus.Count();
+            Frame(dev);
+            std::lock_guard<std::mutex> guard(bus.lock);
+            for(size_t i = before; i < bus.writes.size(); ++i)
+            {
+                if(bus.writes[i][9] == 3)
+                {
+                    ++zone3;
+                    exact = exact && bus.writes[i][5] == v;
+                }
+                if(bus.writes[i][9] == 0)
+                {
+                    ++zone0;
+                }
+            }
+        }
+        char msg[160];
+        snprintf(msg, sizeof(msg), "held side logo written at most once per 500 ms (got %zu in ~2 s)", zone3);
+        CHECK(zone3 >= 3 && zone3 <= 5, msg);
+        CHECK(exact, "held side logo carries the exact current target, unsmoothed");
+        snprintf(msg, sizeof(msg), "fan zone keeps per-frame writes (got %zu of 44)", zone0);
+        CHECK(zone0 >= 40, msg);
+
+        /* The last target lands after the hold even with no new frame. */
+        const unsigned char last = (unsigned char)(10 + 43 * 5);
+        Settle(dev);
+        const u8* p3 = bus.Latest(3);
+        snprintf(msg, sizeof(msg), "final side-logo target delivered after the hold (got %d)", p3 ? p3[5] : -1);
+        CHECK(p3 != nullptr && p3[5] == last, msg);
+        bus.Clear();
+        fake_ms += 45;
+        CHECK(!dev.SettleStep(), "held zone settles once its final target is written");
     }
 
     printf("%d checks, %d failures\n", checks, failures);

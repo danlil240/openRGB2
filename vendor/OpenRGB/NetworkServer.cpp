@@ -16,6 +16,9 @@
 #include "LianLiWirelessDiagnostics.h"
 #include "LogManager.h"
 #include "NetworkServer.h"
+#include "NetworkServerDeviceRef.h"
+#include "RGBController_LianLiWireless.h"
+#include "playback/PlaybackLoop.h"
 #include "StringUtils.h"
 
 #ifndef _WIN32
@@ -1101,26 +1104,39 @@ void NetworkServer::ControllerListenThread(NetworkServerControllerThread* this_t
 
                 controller_ids_mutex.lock_shared();
 
+                /*-----------------------------------------*\
+                | The handlers read their device argument   |
+                | as an ID for protocol >= 6 clients and as |
+                | a list index for older ones; a device     |
+                | that re-registered has a new ID at its    |
+                | old index (NetworkServerDeviceRef.h).     |
+                \*-----------------------------------------*/
+                const unsigned int dev_ref = NetworkServerQueuedDeviceRef(queue_entry.client_info->client_protocol_version, this_thread->id, this_thread->index);
+
                 switch(queue_entry.header.pkt_id)
                 {
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATELEDS:
-                        status = ProcessRequest_RGBController_UpdateLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id);
+                        status = ProcessRequest_RGBController_UpdateLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATEZONELEDS:
-                        status = ProcessRequest_RGBController_UpdateZoneLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id);
+                        status = ProcessRequest_RGBController_UpdateZoneLEDs(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATEMODE:
-                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id, false);
+                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref, false);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_SAVEMODE:
-                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id, true);
+                        status = ProcessRequest_RGBController_UpdateSaveMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref, true);
                         break;
 
                     case NET_PACKET_ID_RGBCONTROLLER_UPDATEZONEMODE:
-                        status = ProcessRequest_RGBController_UpdateZoneMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id);
+                        status = ProcessRequest_RGBController_UpdateZoneMode(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, dev_ref);
+                        break;
+
+                    case NET_PACKET_ID_LIANLI_WIRELESS_UPLOAD_LOOP:
+                        status = ProcessRequest_LianLiWirelessUploadLoop(queue_entry.client_info, queue_entry.header.pkt_size, queue_entry.data, this_thread->id);
                         break;
 
                     default:
@@ -1494,6 +1510,7 @@ void NetworkServer::ListenThreadFunction(NetworkClientInfo* client_info)
             case NET_PACKET_ID_RGBCONTROLLER_UPDATEMODE:
             case NET_PACKET_ID_RGBCONTROLLER_SAVEMODE:
             case NET_PACKET_ID_RGBCONTROLLER_UPDATEZONEMODE:
+            case NET_PACKET_ID_LIANLI_WIRELESS_UPLOAD_LOOP:
                 {
                     /*-------------------------------------*\
                     | Find the controller thread matching   |
@@ -1917,6 +1934,95 @@ NetPacketStatus NetworkServer::ProcessRequest_LianLiWirelessStatus(NetworkClient
     send(client_info->client_sock, (char *)status_json_str.c_str(), reply_hdr.pkt_size, MSG_NOSIGNAL);
     send_in_progress.unlock();
 
+    return(NET_PACKET_STATUS_OK);
+}
+
+/*---------------------------------------------------------*\
+| R-11 compiled loop upload (openrgb2): see NetworkProtocol |
+| NET_PACKET_ID_LIANLI_WIRELESS_UPLOAD_LOOP for the body.   |
+| Runs on the controller's packet thread, so it serializes  |
+| with UPDATEMODE / UPDATELEDS for the same group. Local    |
+| clients only. The loop is rebuilt and recompressed here   |
+| (LoopFromFrames) so a malformed or oversized payload is   |
+| refused before anything reaches the RF link.              |
+\*---------------------------------------------------------*/
+NetPacketStatus NetworkServer::ProcessRequest_LianLiWirelessUploadLoop(NetworkClientInfo* client_info, unsigned int data_size, unsigned char* data_ptr, unsigned int controller_id)
+{
+    /*-----------------------------------------------------*\
+    | Loopback connections only. (client_is_local_client is |
+    | the protocol-6 "local client" grant; the openrgb2     |
+    | engine speaks protocol 4, so gate on the connection   |
+    | itself.)                                              |
+    \*-----------------------------------------------------*/
+    if(!client_info->client_is_local)
+    {
+        LOG_WARNING("[NetworkServer] compiled loop refused: not a loopback client");
+        return(NET_PACKET_STATUS_ERROR_NOT_ALLOWED);
+    }
+
+    /*-----------------------------------------------------*\
+    | The controller thread passes its controller ID; look  |
+    | it up as an ID whatever the client's protocol.        |
+    \*-----------------------------------------------------*/
+    bool            controller_idx_valid;
+    unsigned int    controller_idx          = index_from_id(controller_id, 6, &controller_idx_valid);
+
+    if(data_ptr == NULL || data_size < 12)
+    {
+        LOG_WARNING("[NetworkServer] compiled loop refused: %u-byte body", data_size);
+        return(NET_PACKET_STATUS_ERROR_INVALID_DATA);
+    }
+
+    if(!controller_idx_valid)
+    {
+        LOG_WARNING("[NetworkServer] compiled loop refused: unknown controller id %u", controller_id);
+        return(NET_PACKET_STATUS_ERROR_INVALID_ID);
+    }
+
+    uint16_t frame_count;
+    uint16_t interval_ticks;
+    uint8_t  interval_fraction;
+    uint32_t led_count;
+    memcpy(&frame_count,    data_ptr + 0, sizeof(frame_count));
+    memcpy(&interval_ticks, data_ptr + 2, sizeof(interval_ticks));
+    interval_fraction = data_ptr[4];
+    memcpy(&led_count,      data_ptr + 8, sizeof(led_count));
+
+    const uint64_t rgb_size = (uint64_t)frame_count * led_count * 3;
+    if(rgb_size == 0 || (uint64_t)data_size != 12 + rgb_size)
+    {
+        LOG_WARNING("[NetworkServer] compiled loop refused: %u frames x %u LEDs does not match a %u-byte body",
+                    (unsigned)frame_count, (unsigned)led_count, data_size);
+        return(NET_PACKET_STATUS_ERROR_INVALID_DATA);
+    }
+
+    RGBController_LianLiWireless* group =
+        dynamic_cast<RGBController_LianLiWireless*>(controllers[controller_idx]);
+    if(group == NULL)
+    {
+        LOG_WARNING("[NetworkServer] compiled loop refused: controller %u is not a Lian Li wireless group", controller_idx);
+        return(NET_PACKET_STATUS_ERROR_UNSUPPORTED);
+    }
+
+    std::string err;
+    try
+    {
+        std::vector<uint8_t> rgb(data_ptr + 12, data_ptr + 12 + rgb_size);
+        LianLiWireless::PlaybackLoop loop = LianLiWireless::LoopFromFrames(
+            std::move(rgb), led_count, frame_count, interval_ticks, interval_fraction);
+        if(!group->SetCompiledLoop(std::move(loop), err))
+        {
+            LOG_WARNING("[NetworkServer] compiled loop refused: %s", err.c_str());
+            return(NET_PACKET_STATUS_ERROR_INVALID_DATA);
+        }
+    }
+    catch(const std::exception& e)
+    {
+        LOG_WARNING("[NetworkServer] compiled loop refused: %s", e.what());
+        return(NET_PACKET_STATUS_ERROR_INVALID_DATA);
+    }
+
+    LOG_INFO("[NetworkServer] compiled loop: %u frames x %u LEDs", (unsigned)frame_count, (unsigned)led_count);
     return(NET_PACKET_STATUS_OK);
 }
 

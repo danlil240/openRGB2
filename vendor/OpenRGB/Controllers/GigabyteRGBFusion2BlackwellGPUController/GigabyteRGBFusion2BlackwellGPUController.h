@@ -110,7 +110,37 @@ public:
                                      std::chrono::steady_clock::time_point now,
                                      std::chrono::milliseconds refresh);
 
+    /*-----------------------------------------------------*\
+    | Transport experiment (diagnostic; off unless the      |
+    | OPENRGB_BWGPU_EXPERIMENT_FILE environment variable    |
+    | names a file at process start). The file is re-read   |
+    | every 250 ms, so a zone's streamed packet shape can   |
+    | be changed while the stack runs. One line per zone:   |
+    |   zone=3 type=0x16 mode=0 sz=1 speed=3 repeat=1 hold=45|
+    | type/mode/speed/brt override the packet bytes, sz>0   |
+    | repeats the single color as an sz-entry palette,      |
+    | repeat writes the packet N times, hold is the         |
+    | streamed-write hold (ms) for that zone. A missing or  |
+    | empty file clears every override.                     |
+    \*-----------------------------------------------------*/
+    void            PollExperiment(std::chrono::steady_clock::time_point now);
+    int             ExperimentHoldMs(uint8_t zone) const;
+
 private:
+    struct ZoneExperiment
+    {
+        int type    = -1;
+        int mode    = -1;
+        int sz      = -1;
+        int speed   = -1;
+        int brt     = -1;
+        int repeat  = 1;
+        int hold_ms = -1;
+    };
+    ZoneExperiment                          experiment[RGB_FUSION_2_BLACKWELL_GPU_NUMBER_OF_ZONES];
+    std::string                             experiment_path;
+    std::chrono::steady_clock::time_point   experiment_checked{};
+
     i2c_smbus_interface*    bus;
     rgb_fusion_dev_id       dev;
     std::string             name;

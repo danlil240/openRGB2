@@ -9,8 +9,9 @@ After: each poll takes 21–23 ms (median 22 ms: the 10 ms flush plus the reply)
 32.9/s, and over 32 s there were no gaps above 60 ms; the largest was 59 ms and p99 was 50 ms.
 The 512-byte read ended early only on a short packet, so a full 64-byte reply packet
 waited out the 100 ms first-read timeout. The new read asks for one 64-byte packet at a
-time and stops at the length the reply header states. The user confirmed on hardware
-that the fans now move smoothly.
+time and stops at the length the reply header states. By eye the fans are **still
+choppy** after this fix (Daniel, 2026-11-30): the poll gap was real but is not the
+whole cause.
 
 During the measurement the TX dongle wedged after several forced stack kills: uploads
 succeeded on USB, but the fans' sighting `effect_id` stayed `00000000` on both the old

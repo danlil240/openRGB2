@@ -10,6 +10,7 @@
 
 #include "scene/SceneJson.h"     /* studio::ToJson — doc hash  */
 
+#include <cmath>
 #include <cstdio>
 #include <utility>
 
@@ -20,6 +21,48 @@ namespace
 {
 constexpr const char* kOwnReason =
     "uploaded playback owns the wireless group";
+
+/* R-11 compiled-look identity: FNV-1a over the canonical
+   scene JSON — any edit to the look, the layout, the colors
+   or the brightness changes it (and re-uploads). */
+uint64_t DocHash(const studio::SceneDocument& doc)
+{
+    const std::string j = studio::ToJson(doc).dump();
+    uint64_t h = 1469598103934665603ull;
+    for(const char ch : j)
+    {
+        h ^= (uint64_t)(uint8_t)ch;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+/* The colors frame `phase` (wrapped) of a compiled loop shows:
+   frame-major RGB, LED i of frame f at (f * leds + i) * 3. */
+std::vector<RgbColor> LoopFrameColors(
+    const LianLiWireless::PlaybackLoop& loop, uint32_t leds,
+    double phase)
+{
+    std::vector<RgbColor> out;
+    if(loop.frame_count == 0 || leds == 0 ||
+       loop.rgb.size() != (size_t)loop.frame_count * leds * 3)
+    {
+        return out;
+    }
+    phase -= std::floor(phase);
+    size_t f = (size_t)(phase * loop.frame_count);
+    if(f >= loop.frame_count)
+    {
+        f = loop.frame_count - 1;
+    }
+    out.resize(leds);
+    const uint8_t* px = loop.rgb.data() + f * leds * 3;
+    for(uint32_t i = 0; i < leds; ++i)
+    {
+        out[i] = RgbColor{ px[i * 3], px[i * 3 + 1], px[i * 3 + 2] };
+    }
+    return out;
+}
 }
 
 PlaybackController::PlaybackController(Deps deps, Config cfg)
@@ -288,6 +331,9 @@ PlaybackController::Result PlaybackController::Request(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         doc = deps_.scene ? deps_.scene() : nullptr;
+        /* An explicit choice replaces a restore still waiting
+           for the wireless group. */
+        restore_pending_ = false;
     }
     return RequestImpl(mode, control, params, doc);
 }
@@ -319,6 +365,13 @@ PlaybackController::Result PlaybackController::RequestImpl(
     std::string       sdk_name;
     LianLiWireless::PlaybackPreset want_preset =
         LianLiWireless::PlaybackPreset::SpectrumCycle;
+    /* R-11: the request compiles the scene's own look. The
+       identity hash is computed before the lock (JSON dump). */
+    bool              want_compiled = false;
+    double            want_cycle_s  = 0.0;
+    const uint64_t    want_hash =
+        (doc && mode == PlaybackMode::AnimationPlayback)
+            ? DocHash(*doc) : 0;
 
     /*---- Validate + plan under the lock -------------------*/
     {
@@ -346,7 +399,12 @@ PlaybackController::Result PlaybackController::RequestImpl(
                 status_detail_ = r.reason;
                 return r;
             }
-            if(!deps_.select_mode || !deps_.set_suppressed ||
+            want_compiled = caps.compiled;
+            want_cycle_s  = caps.compiled_cycle_s;
+            const bool transport = want_compiled
+                ? (deps_.compile_loop && deps_.upload_loop)
+                : static_cast<bool>(deps_.select_mode);
+            if(!transport || !deps_.set_suppressed ||
                !deps_.snapshots)
             {
                 r.reason = "no backend transport configured";
@@ -359,7 +417,9 @@ PlaybackController::Result PlaybackController::RequestImpl(
                 status_detail_ = r.reason;
                 return r;
             }
-            sdk_name = PlaybackPresetSdkName(caps.preset);
+            sdk_name = want_compiled
+                ? std::string(kCompiledLoopModeName)
+                : PlaybackPresetSdkName(caps.preset);
             bool offered = false;
             for(const std::string& m : wireless.modes)
             {
@@ -371,8 +431,12 @@ PlaybackController::Result PlaybackController::RequestImpl(
             }
             if(!offered)
             {
-                r.reason = "the backend does not offer mode '" +
-                           sdk_name + "' on the wireless group";
+                r.reason = want_compiled
+                    ? "the running backend cannot play compiled "
+                      "looks (no 'Compiled loop' mode on the "
+                      "wireless group) — update OpenRGB.exe"
+                    : "the backend does not offer mode '" +
+                      sdk_name + "' on the wireless group";
                 status_detail_ = r.reason;
                 return r;
             }
@@ -427,11 +491,16 @@ PlaybackController::Result PlaybackController::RequestImpl(
            reverse/color/control is NOT a no-op — the backend
            still runs the old mode until select_mode lands the
            new one. Mirrors the control_only check below. */
+        /* Upload identity: the preset, or (R-11) the compiled
+           look's document hash — an edited look re-uploads. */
+        const bool same_upload = caps.compiled
+            ? (compiled_ && want_hash == compiled_hash_)
+            : (!compiled_ && caps.preset == preset_);
         const bool anim_is_same =
             mode == PlaybackMode::AnimationPlayback &&
             applied_mode_ == PlaybackMode::AnimationPlayback &&
             upload_ == UploadState::Active &&
-            caps.preset == preset_ &&
+            same_upload &&
             same_params && control == control_;
         /* force_restore (Task 3.7 RevalidateAndRestore) skips
            the idempotent no-op: it runs only after the backend's
@@ -487,7 +556,7 @@ PlaybackController::Result PlaybackController::RequestImpl(
                 mode == PlaybackMode::AnimationPlayback &&
                 applied_mode_ == PlaybackMode::AnimationPlayback &&
                 upload_ == UploadState::Active && !ack_pending_ &&
-                same_params && caps.preset == preset_ &&
+                same_params && same_upload &&
                 control != control_;
             if(control_only)
             {
@@ -573,7 +642,41 @@ PlaybackController::Result PlaybackController::RequestImpl(
         return r;
     }
     PlaybackLoopGeometry geometry;
-    if(to_animation)
+    std::shared_ptr<const LianLiWireless::PlaybackLoop> compiled_loop;
+    if(to_animation && want_compiled)
+    {
+        /* R-11: render + compress the scene's look for the
+           group OUTSIDE the mutex (tens of ms). */
+        LianLiWireless::PlaybackLoop loop;
+        std::string cerr;
+        bool ok = false;
+        try
+        {
+            ok = doc && deps_.compile_loop(*doc, wireless,
+                                           want_cycle_s, loop, cerr);
+        }
+        catch(const std::exception& e)
+        {
+            cerr = e.what();
+        }
+        if(!ok || loop.frame_count == 0)
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            transition_    = false;
+            r.reason       = cerr.empty()
+                ? "the look could not be compiled for the fans"
+                : "the look could not be compiled for the fans: " +
+                  cerr;
+            status_detail_ = r.reason;
+            return r;
+        }
+        geometry.frame_count      = loop.frame_count;
+        geometry.cycle_s          = loop.effective_cycle_ms / 1000.0;
+        geometry.frame_interval_s = geometry.cycle_s / loop.frame_count;
+        compiled_loop = std::make_shared<const LianLiWireless::PlaybackLoop>(
+            std::move(loop));
+    }
+    else if(to_animation)
     {
         /* Build the loop geometry OUTSIDE the mutex —
            BuildPlaybackLoop runs the full tinyuz/divsufsort
@@ -593,6 +696,9 @@ PlaybackController::Result PlaybackController::RequestImpl(
             status_detail_ = r.reason;
             return r;
         }
+    }
+    if(to_animation)
+    {
 
         /* One producer: suppress FIRST (subsequent live
            submissions reject with reason), then invalidate
@@ -620,7 +726,10 @@ PlaybackController::Result PlaybackController::RequestImpl(
         }
         const PlaybackModePatch patch =
             BuildPatch(want_preset, params);
-        if(!deps_.select_mode(wireless.key, sdk_name, patch, io_err))
+        const bool sent = want_compiled
+            ? deps_.upload_loop(wireless.key, *compiled_loop, io_err)
+            : deps_.select_mode(wireless.key, sdk_name, patch, io_err);
+        if(!sent)
         {
             if(!lane_owned_before)
             {
@@ -682,7 +791,9 @@ PlaybackController::Result PlaybackController::RequestImpl(
                transition too — compare BEFORE preset_ is
                overwritten so preset_revision tracks identity
                on ack (F03). */
-            const bool preset_changed = (want_preset != preset_);
+            const bool preset_changed = want_compiled
+                ? !(compiled_ && want_hash == compiled_hash_)
+                : (compiled_ || want_preset != preset_);
             has_wireless_   = true;
             wireless_key_   = wireless.key;
             wireless_gen_   = wireless.topology_generation;
@@ -690,10 +801,24 @@ PlaybackController::Result PlaybackController::RequestImpl(
             suppressed_     = true;
             upload_         = UploadState::Uploading;
             status_detail_.clear();
-            preset_         = want_preset;
+            compiled_       = want_compiled;
+            if(want_compiled)
+            {
+                compiled_hash_         = want_hash;
+                compiled_loop_         = compiled_loop;
+                compiled_look_cycle_s_ = want_cycle_s;
+                /* The backend reports only the mode name. */
+                expect_           = Expect{};
+                expect_.mode_name = kCompiledLoopModeName;
+            }
+            else
+            {
+                preset_ = want_preset;
+                compiled_loop_.reset();
+                expect_ = BuildExpect(sdk_name.c_str(),
+                                      want_preset, params);
+            }
             geometry_       = geometry;
-            expect_         = BuildExpect(sdk_name.c_str(),
-                                          want_preset, params);
             pending_param_rev_ = next_rev_;
             if(applied_mode_ != PlaybackMode::AnimationPlayback ||
                preset_changed)
@@ -795,10 +920,13 @@ PlaybackController::Result PlaybackController::OnSceneApplied(
        document's capabilities falls back to live — the
        persisted choice is kept so a qualifying reload can
        still restore it. */
+    const PerScene wanted = choice;
+    bool fell_back = false;
     if(choice.mode == PlaybackMode::AnimationPlayback &&
        !ClassifyScenePlayback(doc.get()).caps.animation_playback)
     {
         choice.mode = PlaybackMode::LiveEffects;
+        fell_back   = true;
     }
     /* The Result is surfaced, never dropped (F03): a rejected
        re-apply (persisted preset no longer qualifies, the
@@ -820,9 +948,30 @@ PlaybackController::Result PlaybackController::OnSceneApplied(
     }
     const Result r = RequestImpl(choice.mode, control,
                                  choice.params, doc);
+    /* A persisted Animation selection refused only because the
+       wireless group is not there yet stays wanted: Poll()
+       restores it when the group connects. */
+    bool await_group = false;
+    if(!r.accepted && choice.mode == PlaybackMode::AnimationPlayback)
+    {
+        DeviceSnapshot ws;
+        await_group = !FindWireless(ws);
+    }
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        restore_pending_   = await_group;
         last_apply_result_ = r;
+        if(fell_back)
+        {
+            /* The fallback above is not the user's choice: the
+               request just recorded Live for this scene, so put
+               the scene's own selection back. An edit that
+               qualifies again (a look sped back up under the
+               loop limit) then restores Animation by itself. */
+            per_scene_[key] = wanted;
+            TouchSceneLocked(key);
+            modes_dirty_ = true;
+        }
         if(ovr_engaged_)
         {
             ovr_prior_         = PlaybackControl::Playing;
@@ -831,6 +980,13 @@ PlaybackController::Result PlaybackController::OnSceneApplied(
                 r.accepted &&
                 choice.mode == PlaybackMode::AnimationPlayback;
         }
+    }
+    if(fell_back)
+    {
+        /* The request above already saved Live for this scene.
+           Save the corrected choice now: a restart before the
+           next playback request must not come back with Live. */
+        FlushPersisted();
     }
     return r;
 }
@@ -982,13 +1138,26 @@ void PlaybackController::DoControl(PlaybackControl control,
         }
         PlaybackModePatch patch;
         std::string       name;
+        bool              compiled = false;
+        std::shared_ptr<const LianLiWireless::PlaybackLoop> loop;
         {
             std::lock_guard<std::mutex> lock(mutex_);
+            compiled = compiled_;
+            loop     = compiled_loop_;
             patch = BuildPatch(preset_, params_);
-            name  = PlaybackPresetSdkName(preset_);
+            name  = compiled ? std::string(kCompiledLoopModeName)
+                             : PlaybackPresetSdkName(preset_);
         }
-        if(!deps_.select_mode(wireless.key, name, patch, err))
+        const bool sent = compiled
+            ? (loop && deps_.upload_loop &&
+               deps_.upload_loop(wireless.key, *loop, err))
+            : deps_.select_mode(wireless.key, name, patch, err);
+        if(!sent)
         {
+            if(err.empty())
+            {
+                err = "the compiled loop could not be re-uploaded";
+            }
             return;
         }
         const TimePoint now = deps_.now();
@@ -997,8 +1166,15 @@ void PlaybackController::DoControl(PlaybackControl control,
             ++next_rev_;
             requested_rev_     = next_rev_;
             pending_param_rev_ = next_rev_;
-            expect_            = BuildExpect(name.c_str(),
-                                             preset_, params_);
+            if(compiled)
+            {
+                expect_           = Expect{};
+                expect_.mode_name = kCompiledLoopModeName;
+            }
+            else
+            {
+                expect_ = BuildExpect(name.c_str(), preset_, params_);
+            }
             upload_            = UploadState::Uploading;
             ack_pending_       = true;
             ack_deadline_      = now + cfg_.ack_timeout;
@@ -1043,9 +1219,16 @@ void PlaybackController::DoControl(PlaybackControl control,
                     ? elapsed / geometry.cycle_s : 0.0;
             }
         }
-        colors = sampler_.Sample(preset, params,
-                                 wireless.LedCount(),
-                                 geometry.frame_count, phase);
+        std::shared_ptr<const LianLiWireless::PlaybackLoop> loop;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            loop = compiled_ ? compiled_loop_ : nullptr;
+        }
+        colors = loop
+            ? LoopFrameColors(*loop, wireless.LedCount(), phase)
+            : sampler_.Sample(preset, params,
+                              wireless.LedCount(),
+                              geometry.frame_count, phase);
     }
     else
     {
@@ -1108,8 +1291,12 @@ void PlaybackController::Tick(TimePoint now)
         std::lock_guard<std::mutex> lock(mutex_);
         if(applied_mode_ != PlaybackMode::AnimationPlayback ||
            upload_      != UploadState::Active             ||
-           control_     != PlaybackControl::Playing)
+           control_     != PlaybackControl::Playing        ||
+           compiled_)
         {
+            /* R-11: a compiled look's wired devices run the
+               live evaluator on the loop's clock
+               (CompiledSceneTime) — nothing to bake here. */
             return;
         }
         if(now - last_wired_send_ < cfg_.wired_frame_interval)
@@ -1248,6 +1435,43 @@ void PlaybackController::Poll(TimePoint now)
         if(retry)
         {
             SetUserOverride(hold, blackout);
+            Changed();
+            return;   /* maintenance continues next tick */
+        }
+    }
+
+    /*---- Persisted-selection restore awaiting the group -----*\
+    || At engine start the scene is applied before the backend  ||
+    || has detected the wireless fans, so the persisted         ||
+    || Animation selection is refused ("no Lian Li wireless     ||
+    || group is connected"). Check once a second and re-run the ||
+    || same restore path when the group connects.               ||
+    \*---------------------------------------------------------*/
+    {
+        bool check = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if(restore_pending_ && !transition_ && !power_gate_ &&
+               !output_hold_ && now >= next_restore_check_)
+            {
+                check               = true;
+                next_restore_check_ = now + std::chrono::seconds(1);
+            }
+        }
+        DeviceSnapshot ws;
+        if(check && FindWireless(ws))
+        {
+            std::shared_ptr<const studio::SceneDocument> doc;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                restore_pending_ = false;
+                doc = deps_.scene ? deps_.scene() : nullptr;
+            }
+            if(doc)
+            {
+                OnSceneApplied(doc);   /* re-arms itself if the
+                                          group vanished again */
+            }
             Changed();
             return;   /* maintenance continues next tick */
         }
@@ -1628,6 +1852,7 @@ PlaybackController::RevalidateAndRestore()
     bool            suppressed;
     DeviceKey       key;
     LianLiWireless::PlaybackPreset preset;
+    bool            compiled;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if(!has_wireless_ || upload_ == UploadState::None)
@@ -1643,6 +1868,7 @@ PlaybackController::RevalidateAndRestore()
         want_control = requested_control_;
         want_params  = params_;
         preset       = preset_;
+        compiled     = compiled_;
         applied      = applied_mode_;
         upload       = upload_;
         suppressed   = suppressed_;
@@ -1705,8 +1931,20 @@ PlaybackController::RevalidateAndRestore()
     if(want_mode == PlaybackMode::AnimationPlayback &&
        want_control == PlaybackControl::Playing)
     {
-        exp = BuildExpect(PlaybackPresetSdkName(preset),
-                          preset, want_params);
+        if(compiled)
+        {
+            /* A compiled look (R-11) runs as its own backend mode,
+               and the backend reports only the mode name — the
+               same expectation the upload's acknowledgement uses.
+               Expecting the preset's name here would never match
+               and restart a loop that is still playing. */
+            exp.mode_name = kCompiledLoopModeName;
+        }
+        else
+        {
+            exp = BuildExpect(PlaybackPresetSdkName(preset),
+                              preset, want_params);
+        }
     }
     else
     {
@@ -1827,8 +2065,50 @@ bool PlaybackController::OwnsGroup(const DeviceKey& key) const
 bool PlaybackController::PlaybackOwnsWired() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    /* A playing compiled look leaves wired output to the live
+       evaluator (same look, loop-locked clock); paused or
+       stopped it holds like a preset. */
     return applied_mode_ == PlaybackMode::AnimationPlayback &&
+           upload_       == UploadState::Active &&
+           (!compiled_ || control_ != PlaybackControl::Playing);
+}
+
+bool PlaybackController::CompiledActive() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return compiled_ &&
+           applied_mode_ == PlaybackMode::AnimationPlayback &&
            upload_       == UploadState::Active;
+}
+
+std::optional<double> PlaybackController::CompiledSceneTime(
+    TimePoint now) const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!compiled_ ||
+       applied_mode_ != PlaybackMode::AnimationPlayback ||
+       upload_       != UploadState::Active ||
+       control_      != PlaybackControl::Playing ||
+       geometry_.cycle_s <= 0.0 || compiled_look_cycle_s_ <= 0.0)
+    {
+        return std::nullopt;
+    }
+    /* The loop position comes from the firmware's own cycle
+       (quantized interval); the look time it shows is that
+       position times the look's cycle the frames span. */
+    double phase = 0.0;
+    const auto p = clock_.Phase(now, geometry_.cycle_s);
+    if(p)
+    {
+        phase = *p;
+    }
+    else
+    {
+        phase = std::chrono::duration<double>(
+            now - active_since_).count() / geometry_.cycle_s;
+        phase -= std::floor(phase);
+    }
+    return phase * compiled_look_cycle_s_;
 }
 
 size_t PlaybackController::PersistedScenes() const

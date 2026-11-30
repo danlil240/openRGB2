@@ -625,6 +625,30 @@ inline void FakeSdkServer::HandleSend(FakeStream& stream,
             }
             break;
         }
+        case openrgb2::sdk::kPktLianLiWirelessUploadLoop:
+        {
+            /* R-11 packet 4001: the real backend adopts the
+               compiled loop and selects its "Compiled loop"
+               mode — the playback acknowledgement reads that
+               back. A controller without the mode ignores it,
+               like a stock backend. */
+            events.push_back(ServerEvent{ req.header.dev_id,
+                                          req.header.pkt_id,
+                                          req.body });
+            if(req.header.dev_id < controllers.size())
+            {
+                FakeController& c = controllers[req.header.dev_id];
+                for(size_t i = 0; i < c.modes.size(); ++i)
+                {
+                    if(c.modes[i].name == "Compiled loop")
+                    {
+                        c.active_mode = (uint32_t)i;
+                        break;
+                    }
+                }
+            }
+            break;
+        }
         case openrgb2::sdk::kPktResizeZone:
         {
             /* RESIZEZONE body = i32 zone_index + i32 new_size.

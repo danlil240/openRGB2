@@ -287,6 +287,16 @@ public:
     bool SelectMode(const DeviceKey& controller, const std::string& name,
                     const ModePatch& patch);
 
+    /* R-11 packet 4001: hand the backend one compiled loop for
+       a Lian Li wireless group (frame-major RGB, `led_count`
+       LEDs, the protocol interval the engine's loop builder
+       chose). Fire-and-forget like UPDATEMODE: success means
+       the bytes left; the backend reports the "Compiled loop"
+       mode once it adopted them (RefreshStatus). */
+    bool UploadLoop(const DeviceKey& controller, uint16_t frame_count,
+                    uint16_t interval_ticks, uint8_t interval_fraction,
+                    uint32_t led_count, const std::vector<uint8_t>& rgb);
+
     /* RESIZEZONE: resizes the zone named `zone_name` (resolved
        by name). Call Enumerate() afterwards — topology changed. */
     bool ResizeZone(const DeviceKey& controller, const std::string& zone_name,

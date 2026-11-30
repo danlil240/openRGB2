@@ -45,6 +45,7 @@ enum
     LLW_MODE_PERIMETER_PINGPONG  = 8,
     LLW_MODE_STACK_WAVE          = 9,
     LLW_MODE_STACK_RAINBOW       = 10,
+    LLW_MODE_COMPILED            = 11,
 };
 
 /*---------------------------------------------------------*\
@@ -205,6 +206,18 @@ RGBController_LianLiWireless::RGBController_LianLiWireless(LianLiWirelessControl
     StackRainbow.color_mode     = MODE_COLORS_NONE;
     modes.push_back(StackRainbow);
 
+    /*-------------------------------------------------*\
+    | R-11: a loop the openrgb2 engine compiled from a  |
+    | scene look, delivered by SDK packet 4001. No      |
+    | controls: the look's own parameters shaped it.    |
+    \*-------------------------------------------------*/
+    mode Compiled;
+    Compiled.name               = "Compiled loop";
+    Compiled.value              = LLW_MODE_COMPILED;
+    Compiled.flags              = 0;
+    Compiled.color_mode         = MODE_COLORS_NONE;
+    modes.push_back(Compiled);
+
     SetupZones();
 
     /*-------------------------------------------------*\
@@ -302,7 +315,8 @@ void RGBController_LianLiWireless::DeviceUpdateMode()
                        || active.value == LLW_MODE_PERIMETER_CHASE
                        || active.value == LLW_MODE_PERIMETER_PINGPONG
                        || active.value == LLW_MODE_STACK_WAVE
-                       || active.value == LLW_MODE_STACK_RAINBOW;
+                       || active.value == LLW_MODE_STACK_RAINBOW
+                       || active.value == LLW_MODE_COMPILED;
     const uint64_t revision = controller->BeginMode(playback);
     mode_revision = revision;
 
@@ -397,8 +411,55 @@ void RGBController_LianLiWireless::DeviceUpdateMode()
             break;
         }
 
+        case LLW_MODE_COMPILED:
+        {
+            std::shared_ptr<const LianLiWireless::PlaybackLoop> loop;
+            {
+                std::lock_guard<std::mutex> lock(compiled_mutex);
+                loop = compiled_loop;
+            }
+            if(!loop)
+            {
+                controller->SetPlaybackError("no compiled loop has been uploaded");
+                break;
+            }
+            controller->SetPlaybackLoop(*loop, revision);
+            break;
+        }
+
         default:
             controller->SetLEDs(colors.data(), colors.size(), revision);
             break;
     }
+}
+
+bool RGBController_LianLiWireless::SetCompiledLoop(LianLiWireless::PlaybackLoop loop,
+                                                   std::string& err)
+{
+    if(loop.rgb.size() != leds.size() * 3 * (size_t)loop.frame_count)
+    {
+        err = "compiled loop LED count does not match the group";
+        return false;
+    }
+    int mode_idx = -1;
+    for(std::size_t i = 0; i < modes.size(); i++)
+    {
+        if(modes[i].value == LLW_MODE_COMPILED)
+        {
+            mode_idx = (int)i;
+            break;
+        }
+    }
+    if(mode_idx < 0)
+    {
+        err = "group has no compiled-loop mode";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(compiled_mutex);
+        compiled_loop = std::make_shared<const LianLiWireless::PlaybackLoop>(std::move(loop));
+    }
+    SetActiveMode(mode_idx);
+    UpdateMode();
+    return true;
 }

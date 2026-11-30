@@ -427,6 +427,13 @@ private:
        verbs) and SET_SCENE replaces across sessions. */
     std::mutex          scene_edit_mutex_;
     std::shared_ptr<const studio::SceneDocument> scene_;
+    /* R-11: what the playback controller classifies/compiles —
+       scene_ itself, or (a workspace look named by preset id,
+       layers resolved only at preparation) a copy carrying the
+       prepared runtime layers with global speed/intensity
+       already folded (so the copy's own are 1). Never served
+       as the SCENE body. */
+    std::shared_ptr<const studio::SceneDocument> playback_doc_;
     uint64_t            scene_revision_  = 0;
     /* The applied document's serialized forms, built once per
        scene revision (audit I-4): the JSON inlined into small
@@ -566,6 +573,8 @@ private:
        off the PREPARED runtime state. */
     bool           ApplyPreparedScene(const PreparedStudioScene& prepared,
                                       std::string& err);
+    static std::shared_ptr<const studio::SceneDocument>
+                   PlaybackView(const PreparedStudioScene& prepared);
     std::vector<DeviceSnapshot> LayoutSnapshots() const;
     /* studio-import Task 3: true once a managed workspace is
        active — the lossy legacy mutation gate (plan 3.3). */

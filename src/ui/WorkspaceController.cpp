@@ -2258,6 +2258,18 @@ void WorkspaceController::OnJobEvent(const QVariantMap& ev)
     }
     const bool revs_moved = NoteJobRevisions(ev);
 
+    /* A look installed or removed (here, by another client, or
+       by openrgb2-ctl) changes the engine's preset list, which
+       the look grid only fetched at connect — refetch it so the
+       new look appears without restarting the Studio. */
+    const QString verb = ev.value(QStringLiteral("verb")).toString();
+    if(state == QLatin1String("succeeded") && bridge_ &&
+       (verb == QLatin1String("resource_install") ||
+        verb == QLatin1String("resource_remove")))
+    {
+        bridge_->getPresets();
+    }
+
     if(ClaimJob(job))
     {
         ResolveJob(ev);

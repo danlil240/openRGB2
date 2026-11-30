@@ -36,6 +36,7 @@
 #include <memory>
 #include <string>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 
@@ -114,6 +115,12 @@ public:
     void     SubmitPreparedScene(const PreparedStudioScene& scene,
                                  uint64_t revision = 0);
 
+    /* R-11: the newest submitted prepared scene (pending if one
+       is queued, else the active one) — the exact document and
+       runtime layers a compiled loop must render. Copy under
+       the lock; doc is shared immutable. */
+    PreparedStudioScene LatestPreparedScene() const;
+
     /* Latest-wins reactive-input submission; nullptr clears. */
     void     SubmitInput(std::shared_ptr<const studio::InputState> input);
 
@@ -154,6 +161,18 @@ public:
        The output gate takes precedence (no callback at all). */
     using EvaluateGate = std::function<bool()>;
     void     SetEvaluateGate(EvaluateGate gate);
+
+    /* R-11 compiled looks: while a compiled loop plays on the
+       wireless fans, the scene time comes from the loop's
+       clock so wired devices show the same look at the same
+       moment. A value replaces the worker clock for that tick
+       (a user hold still freezes); nullopt = own clock. While
+       it supplies time, layer drives start fresh (SetLayers,
+       no edit-continuity offsets) — exactly how the loop was
+       rendered. Queried once per tick WITHOUT mutex_ held. */
+    using SceneTimeSource =
+        std::function<std::optional<double>(TimePoint)>;
+    void     SetSceneTimeSource(SceneTimeSource source);
 
     /* R-1 user hold (the tray's Pause, OutputControl::hold).
        While held, Step still produces a frame every tick — the
@@ -291,6 +310,8 @@ private:
     InputProvider         input_provider_;
     OutputGate            output_gate_;
     EvaluateGate          evaluate_gate_;
+    SceneTimeSource       time_source_;
+    bool                  time_overridden_ = false;  /* worker */
     uint64_t              evaluations_ = 0;     /* mutex_ */
     /* E-12c tick cadence (mutex_): the previous Step's stamp. */
     Histogram             tick_hist_;

@@ -105,6 +105,19 @@ void SceneWorker::SetEvaluateGate(EvaluateGate gate)
     evaluate_gate_ = std::move(gate);
 }
 
+PreparedStudioScene SceneWorker::LatestPreparedScene() const
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    return has_pending_scene_ ? pending_scene_.scene
+                              : active_scene_.scene;
+}
+
+void SceneWorker::SetSceneTimeSource(SceneTimeSource source)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    time_source_ = std::move(source);
+}
+
 uint64_t SceneWorker::Evaluations() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -240,13 +253,19 @@ bool SceneWorker::Step(TimePoint now)
     InputProvider provider;
     OutputGate    gate;
     EvaluateGate  eval_gate;
+    SceneTimeSource time_src;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         /* R-1: a held clock pulls no input (frozen frame). */
         provider  = held_ ? InputProvider() : input_provider_;
         gate      = output_gate_;
         eval_gate = evaluate_gate_;
+        time_src  = time_source_;
     }
+    /* R-11: the compiled loop's clock (takes the playback
+       controller's mutex — read outside ours, like the gates). */
+    const std::optional<double> loop_time =
+        time_src ? time_src(now) : std::nullopt;
     /* The gates are read outside the lock for the same reason as
        the provider (they take the pipeline's / playback's own
        mutexes). */
@@ -290,11 +309,29 @@ bool SceneWorker::Step(TimePoint now)
             /* Audit C-2: replace at this tick's scene time so a
                layer whose speed/wavelength changed keeps its
                pattern where it is (t below is the same value). */
-            engine_.ReplaceLayers(
-                active_scene_.scene.layers,
-                SceneTimeLocked(now));
+            if(loop_time)
+            {
+                /* A compiled loop is rendered from fresh drives;
+                   continuity offsets would shift wired devices
+                   off it. (The edit also re-uploads the loop.) */
+                engine_.SetLayers(active_scene_.scene.layers);
+            }
+            else
+            {
+                engine_.ReplaceLayers(
+                    active_scene_.scene.layers,
+                    SceneTimeLocked(now));
+            }
             world_dirty_ = true;
         }
+        if(loop_time && !time_overridden_ &&
+           active_scene_.scene.doc != nullptr)
+        {
+            /* Entering the loop clock: drop the edit-continuity
+               offsets live evaluation accumulated. */
+            engine_.SetLayers(active_scene_.scene.layers);
+        }
+        time_overridden_ = loop_time.has_value();
         if(has_pending_input_)
         {
             active_input_      = std::move(pending_input_);
@@ -328,8 +365,9 @@ bool SceneWorker::Step(TimePoint now)
            actually runs at — a late tick evaluates the current scene
            time, never the scheduled tick it missed. */
         frame.sequence     = ++sequence_;
-        frame.scene_time_s = SceneTimeLocked(now);   /* frozen
-                                                        while held */
+        frame.scene_time_s = (loop_time && !held_)
+            ? *loop_time                 /* R-11 loop clock   */
+            : SceneTimeLocked(now);      /* frozen while held */
         frame.sample_time  = now;
         frame.scene_revision = active_scene_.revision;
         if(evaluate && skip_eval)

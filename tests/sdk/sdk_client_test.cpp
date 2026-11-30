@@ -401,6 +401,59 @@ static void TestModeSelection()
     CHECK(CountEvents(server.events, kPktSetCustomMode) == 1);
 }
 
+/* R-11 packet 4001: the compiled loop goes out as one
+   controller-scoped packet with the documented body, the
+   backend's "Compiled loop" mode becomes active, and a
+   size-mismatched buffer is refused without sending. */
+static void TestUploadLoop()
+{
+    FakeSdkServer server;
+    FakeController group = WirelessGroup();
+    FakeMode compiled; compiled.name = "Compiled loop";
+    group.modes.push_back(compiled);
+    server.controllers = { group };
+
+    auto client = MakeClient(server);
+    CHECK(client->Connect());
+    const DeviceKey key{ "Lian Li:Lian Li SL Wireless", "W1",
+                         "hid:1", "" };
+
+    std::vector<uint8_t> rgb(2 * 120 * 3, 0);
+    rgb[0] = 0xAB;
+    rgb[rgb.size() - 1] = 0xCD;
+    CHECK(!client->UploadLoop(key, 2, 104, 17, 120,
+                              std::vector<uint8_t>(rgb.begin(), rgb.end() - 1)));
+    CHECK(CountEvents(server.events, kPktLianLiWirelessUploadLoop) == 0);
+
+    CHECK(client->UploadLoop(key, 2, 104, 17, 120, rgb));
+    const ServerEvent* ev =
+        FindEvent(server.events, kPktLianLiWirelessUploadLoop);
+    CHECK(ev != nullptr);
+    if(ev)
+    {
+        CHECK(ev->dev_id == 0);
+        CHECK(ev->body.size() == 12 + rgb.size());
+        uint16_t frames = 0, ticks = 0;
+        uint32_t leds = 0;
+        memcpy(&frames, ev->body.data() + 0, 2);
+        memcpy(&ticks,  ev->body.data() + 2, 2);
+        memcpy(&leds,   ev->body.data() + 8, 4);
+        CHECK(frames == 2);
+        CHECK(ticks == 104);
+        CHECK(ev->body[4] == 17);
+        CHECK(leds == 120);
+        CHECK(ev->body[12] == 0xAB);
+        CHECK(ev->body.back() == 0xCD);
+    }
+
+    /* The acknowledgement surface the playback controller reads. */
+    CHECK(client->RefreshStatus());
+    int32_t      idx = -1;
+    sdk::SdkMode m;
+    CHECK(client->ActiveMode(key, idx, &m));
+    CHECK(m.name == "Compiled loop");
+}
+
 static void TestResizeZone()
 {
     FakeSdkServer server;
@@ -1401,6 +1454,7 @@ int main()
     TestCompleteControllerWrite();
     TestSubmitValidation();
     TestModeSelection();
+    TestUploadLoop();
     TestResizeZone();
     TestDisconnectedSubmit();
     TestMalformedServerReply();

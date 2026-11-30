@@ -270,6 +270,7 @@ private:
 
     NetPacketStatus                     ProcessRequest_GetHIDDeviceInfo(NetworkClientInfo* client_info);
     NetPacketStatus                     ProcessRequest_LianLiWirelessStatus(NetworkClientInfo* client_info);
+    NetPacketStatus                     ProcessRequest_LianLiWirelessUploadLoop(NetworkClientInfo* client_info, unsigned int data_size, unsigned char* data_ptr, unsigned int controller_id);
     NetPacketStatus                     ProcessRequest_GetI2CBusInfo(NetworkClientInfo* client_info);
     NetPacketStatus                     ProcessRequest_GetSerialPorts(NetworkClientInfo* client_info);
     NetPacketStatus                     ProcessRequest_GetUSBDeviceInfo(NetworkClientInfo* client_info);
