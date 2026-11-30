@@ -16,6 +16,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -171,7 +172,20 @@ static std::shared_ptr<WirelessServiceContext> BuildWirelessContext()
         return nullptr;
     }
 
-    ctx->service = std::make_unique<LianLiWirelessService>(ctx->link, ctx->clock);
+    /* Diagnostic: OPENRGB_LIANLI_STREAM_MS overrides the minimum gap
+       between RGB uploads (hardware pacing experiments). */
+    WirelessRuntimeConfig cfg;
+    if(const char* raw = std::getenv("OPENRGB_LIANLI_STREAM_MS"))
+    {
+        char* end = nullptr;
+        const long v = std::strtol(raw, &end, 10);
+        if(end != raw && v > 0 && v <= 2000)
+        {
+            cfg.stream_ms = (uint64_t)v;
+            LOG_INFO("[Lian Li Wireless] stream_ms override: %ld", v);
+        }
+    }
+    ctx->service = std::make_unique<LianLiWirelessService>(ctx->link, ctx->clock, cfg);
 
     for(const WirelessGroupInfo& g : ctx->groups)
     {
