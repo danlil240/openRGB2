@@ -23,8 +23,10 @@
 #include "PlaybackClockSync.h"
 #include "PlaybackPresets.h"
 
+#include <cmath>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -63,6 +65,10 @@ struct FakeBackend
     std::vector<RgbFrame>       direct;
     bool                        select_ok = true;
     bool                        custom_ok = true;
+    /* R-11 compiled looks: every compile and every upload. */
+    int                         compile_calls = 0;
+    std::vector<double>         compile_cycles;
+    int                         upload_calls  = 0;
 };
 
 static DeviceSnapshot WirelessSnap(uint64_t gen = 7)
@@ -217,6 +223,38 @@ struct Harness
                     return false;
                 }
                 s = clock_snap;
+                return true;
+            };
+        /* R-11: a 4-frame, 2 s loop whose frame f paints every
+           LED (f+1)*10 — lets the pause-hold check identify the
+           frame it took. The upload "lands" by reporting the
+           Compiled loop mode, like the real backend. */
+        d.compile_loop =
+            [this](const studio::SceneDocument&, const DeviceSnapshot& g,
+                   double cycle_s, LianLiWireless::PlaybackLoop& out,
+                   std::string&)
+            {
+                ++backend.compile_calls;
+                backend.compile_cycles.push_back(cycle_s);
+                out = LianLiWireless::PlaybackLoop{};
+                out.frame_count = 4;
+                out.effective_cycle_ms = 2000.0;
+                out.rgb.resize((size_t)4 * g.LedCount() * 3);
+                for(size_t f = 0; f < 4; ++f)
+                {
+                    for(size_t i = 0; i < (size_t)g.LedCount() * 3; ++i)
+                    {
+                        out.rgb[f * g.LedCount() * 3 + i] =
+                            (uint8_t)((f + 1) * 10);
+                    }
+                }
+                return true;
+            };
+        d.upload_loop =
+            [this](const DeviceKey&, const LianLiWireless::PlaybackLoop&,
+                   std::string&)
+            {
+                ++backend.upload_calls;
                 return true;
             };
         d.now = [this] { return now; };
@@ -1389,6 +1427,166 @@ static void TestRejectionDetail()
     CHECK(h.ctl->Detail() == r.reason);
 }
 
+/*---------------------------------------------------------*\
+|| T-R11: a looping inline look (one directional wave) is   ||
+|| compiled and uploaded to the fans; wired devices stay on ||
+|| the live evaluator, clocked by the loop; an edit         ||
+|| re-uploads; pause holds a loop frame; resume re-uploads; ||
+|| a backend without the mode is refused honestly.          ||
+\*---------------------------------------------------------*/
+
+static std::shared_ptr<studio::SceneDocument> WaveScene(float speed)
+{
+    auto d = std::make_shared<studio::SceneDocument>();
+    d->name = "directional-wave";
+    studio::SceneObject fan;
+    fan.id   = "fan";
+    fan.kind = studio::ObjectKind::Device;
+    for(int i = 0; i < 3; ++i)
+    {
+        studio::Emitter e;
+        e.local_pos = studio::Vec3{ 0.1f * (float)i, 0.0f, 0.0f };
+        e.address   = i;
+        fan.emitters.push_back(e);
+    }
+    d->objects.push_back(fan);
+    studio::EffectLayer wave;
+    wave.primitive = "wave";
+    wave.speed     = speed;
+    wave.scale     = 1.0f;
+    wave.direction = studio::Vec3{ 1.0f, 0.0f, 0.0f };
+    d->effect.layers.push_back(wave);
+    return d;
+}
+
+static void TestCompiledLook()
+{
+    Harness h;
+    DeviceSnapshot ws = WirelessSnap();
+    ws.modes.push_back(kCompiledLoopModeName);
+    const DeviceSnapshot wd = WiredSnap();
+    h.backend.snaps = { ws, wd };
+    PlaybackParams params;
+
+    /* Classification: a single wave compiles (period = scale /
+       speed = 2 s); live stays available. */
+    h.scene = WaveScene(0.5f);
+    const ScenePlaybackCaps caps = ClassifyScenePlayback(h.scene.get());
+    CHECK(caps.caps.animation_playback);
+    CHECK(caps.caps.live_effects);
+    CHECK(caps.compiled);
+    CHECK(caps.compiled_cycle_s > 1.99 && caps.compiled_cycle_s < 2.01);
+
+    PlaybackController::Result r = h.ctl->Request(
+        PlaybackMode::AnimationPlayback, PlaybackControl::Playing, params);
+    CHECK(r.accepted);
+    CHECK(r.pending);
+    CHECK(h.backend.compile_calls == 1);
+    CHECK(h.backend.upload_calls == 1);
+    CHECK(h.backend.selects.empty());          /* no preset select */
+    CHECK(h.ctl->OwnsGroup(ws.key));
+    CHECK(!h.ctl->CompiledActive());           /* not acked yet     */
+
+    /* The backend reports the adopted mode -> Active. */
+    h.ReportPreset(kCompiledLoopModeName, 0);
+    h.Poll();
+    PlaybackStatus st = h.ctl->Status();
+    CHECK(st.mode == PlaybackMode::AnimationPlayback);
+    CHECK(st.upload == UploadState::Active);
+    CHECK(st.effective_frame_count == 4);
+    CHECK(h.ctl->CompiledActive());
+
+    /* Wired devices stay on the live evaluator, clocked by the
+       loop: the scene time is a loop position in [0, 2 s). */
+    CHECK(!h.ctl->PlaybackOwnsWired());
+    const std::optional<double> t = h.ctl->CompiledSceneTime(h.now);
+    CHECK(t.has_value());
+    CHECK(t && *t >= 0.0 && *t < 2.0);
+    h.now += std::chrono::milliseconds(500);
+    const std::optional<double> t2 = h.ctl->CompiledSceneTime(h.now);
+    CHECK(t2 && std::fabs(*t2 - std::fmod(*t + 0.5, 2.0)) < 1e-6);
+
+    /* The same look again: nothing to upload. */
+    r = h.ctl->Request(PlaybackMode::AnimationPlayback,
+                       PlaybackControl::Playing, params);
+    CHECK(r.accepted);
+    CHECK(h.backend.upload_calls == 1);
+
+    /* An edited look (speed) is a new upload. */
+    h.scene = WaveScene(1.0f);
+    r = h.ctl->Request(PlaybackMode::AnimationPlayback,
+                       PlaybackControl::Playing, params);
+    CHECK(r.accepted);
+    CHECK(h.backend.compile_calls == 2);
+    CHECK(h.backend.upload_calls == 2);
+    CHECK(h.backend.compile_cycles.back() > 0.99 &&
+          h.backend.compile_cycles.back() < 1.01);
+    h.Poll();
+    CHECK(h.ctl->CompiledActive());
+
+    /* Pause: the fans hold one loop frame (every LED (f+1)*10)
+       and the live evaluator stops for wired devices. */
+    const size_t direct_before = h.backend.direct.size();
+    r = h.ctl->Request(PlaybackMode::AnimationPlayback,
+                       PlaybackControl::Paused, params);
+    CHECK(r.accepted);
+    CHECK(h.backend.direct.size() == direct_before + 1);
+    if(h.backend.direct.size() == direct_before + 1)
+    {
+        const std::vector<RgbColor>& c = h.backend.direct.back().colors;
+        CHECK(c.size() == ws.LedCount());
+        const uint8_t v = c.empty() ? 0 : c[0].r;
+        CHECK(v == 10 || v == 20 || v == 30 || v == 40);
+        bool uniform = true;
+        for(const RgbColor& x : c)
+        {
+            uniform = uniform && x.r == v && x.g == v && x.b == v;
+        }
+        CHECK(uniform);
+    }
+    CHECK(h.ctl->PlaybackOwnsWired());
+    CHECK(!h.ctl->CompiledSceneTime(h.now).has_value());
+
+    /* Resume re-uploads the kept loop (no recompile). */
+    r = h.ctl->Request(PlaybackMode::AnimationPlayback,
+                       PlaybackControl::Playing, params);
+    CHECK(r.accepted);
+    CHECK(h.backend.upload_calls == 3);
+    CHECK(h.backend.compile_calls == 2);
+    h.ReportPreset(kCompiledLoopModeName, 0);
+    h.Poll();
+    CHECK(!h.ctl->PlaybackOwnsWired());
+
+    /* Back to live releases the group and the loop clock. */
+    r = h.ctl->Request(PlaybackMode::LiveEffects,
+                       PlaybackControl::Playing, params);
+    CHECK(r.accepted);
+    h.Poll();
+    CHECK(!h.ctl->CompiledActive());
+    CHECK(!h.ctl->CompiledSceneTime(h.now).has_value());
+
+    /* A backend without the compiled-loop mode: refused. */
+    Harness h2;
+    h2.backend.snaps = { WirelessSnap(), wd };
+    h2.scene = WaveScene(0.5f);
+    r = h2.ctl->Request(PlaybackMode::AnimationPlayback,
+                        PlaybackControl::Playing, params);
+    CHECK(!r.accepted);
+    CHECK(r.reason.find("Compiled loop") != std::string::npos);
+    CHECK(h2.backend.upload_calls == 0);
+
+    /* Two layers with no common short cycle: refused with the
+       period reason, never uploaded. */
+    auto drift = WaveScene(0.5f);
+    studio::EffectLayer second = drift->effect.layers[0];
+    second.speed = 0.0731f;
+    drift->effect.layers.push_back(second);
+    const ScenePlaybackCaps dc = ClassifyScenePlayback(drift.get());
+    CHECK(!dc.caps.animation_playback);
+    CHECK(!dc.compiled);
+    CHECK(!dc.reason.empty());
+}
+
 int main()
 {
     TestLifecycle();
@@ -1406,6 +1604,7 @@ int main()
     TestPresetSwitch();
     TestFailedSwitchKeepsOwnership();
     TestRejectionDetail();
+    TestCompiledLook();
 
     std::printf("playback_test: %d checks, %d failures\n",
                 checks, failures);

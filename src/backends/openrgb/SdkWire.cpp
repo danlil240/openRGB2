@@ -93,6 +93,24 @@ std::vector<uint8_t> EncodePacket(uint32_t dev_id, uint32_t pkt_id,
     return bytes;
 }
 
+std::vector<uint8_t> EncodeUploadLoop(uint16_t frame_count,
+                                      uint16_t interval_ticks,
+                                      uint8_t  interval_fraction,
+                                      uint32_t led_count,
+                                      const std::vector<uint8_t>& rgb)
+{
+    std::vector<uint8_t> body(12 + rgb.size(), 0);
+    memcpy(body.data() + 0, &frame_count,    2);
+    memcpy(body.data() + 2, &interval_ticks, 2);
+    body[4] = interval_fraction;
+    memcpy(body.data() + 8, &led_count,      4);
+    if(!rgb.empty())
+    {
+        memcpy(body.data() + 12, rgb.data(), rgb.size());
+    }
+    return body;
+}
+
 namespace
 {
     /*---------------------------------------------------------*\

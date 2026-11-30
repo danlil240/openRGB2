@@ -1425,6 +1425,47 @@ bool OpenRgbClient::SetCustomMode(const DeviceKey& controller)
     return true;
 }
 
+bool OpenRgbClient::UploadLoop(const DeviceKey& controller,
+                               uint16_t frame_count,
+                               uint16_t interval_ticks,
+                               uint8_t  interval_fraction,
+                               uint32_t led_count,
+                               const std::vector<uint8_t>& rgb)
+{
+    if(frame_count == 0 || led_count == 0 ||
+       rgb.size() != (size_t)frame_count * led_count * 3)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        last_error_ = "compiled loop size does not match its layout";
+        return false;
+    }
+    std::lock_guard<std::mutex> io(io_mutex_);
+    uint32_t dev_index = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto dev = devices_.find(controller);
+        if(dev == devices_.end() || state_ != ConnectionState::Connected)
+        {
+            last_error_ = "controller unavailable";
+            return false;
+        }
+        dev_index = dev->second.index;
+    }
+    try
+    {
+        SendPacket(dev_index, kPktLianLiWirelessUploadLoop,
+                   EncodeUploadLoop(frame_count, interval_ticks,
+                                    interval_fraction, led_count, rgb));
+        DrainPending();
+    }
+    catch(const TransportError& e)
+    {
+        MarkBrokenIo(e.what(), Clock::now());
+        return false;
+    }
+    return true;
+}
+
 bool OpenRgbClient::SelectMode(const DeviceKey& controller,
                                const std::string& name, int32_t speed)
 {

@@ -18,13 +18,17 @@
 #include "LianLiWirelessFanType.h"
 #include "LianLiWirelessService.h"
 #include "LogManager.h"
+#include "playback/PlaybackLoop.h"
 
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <thread>
+#include <vector>
 
 using namespace LianLiWireless;
 
@@ -133,7 +137,7 @@ int main()
     std::unique_ptr<ProbeController> rgb(new ProbeController(ctrl));
 
     /*---------------------------------------------------------*\
-    | 1. The advertised table: exactly 11 modes, stable order   |
+    | 1. The advertised table: exactly 12 modes, stable order   |
     |    and device values matching the wire enum.              |
     \*---------------------------------------------------------*/
     static const char* kNames[] =
@@ -149,16 +153,17 @@ int main()
         "Perimeter Ping Pong",
         "Stack Wave",
         "Stack Rainbow",
+        "Compiled loop",
     };
 
     const std::vector<mode>& table = rgb->ModeTable();
-    if(table.size() != 11)
+    if(table.size() != 12)
     {
-        std::printf("FAIL: mode table offers %zu modes, expected 11\n",
+        std::printf("FAIL: mode table offers %zu modes, expected 12\n",
                     table.size());
         return 1;
     }
-    for(size_t i = 0; i < 11; ++i)
+    for(size_t i = 0; i < 12; ++i)
     {
         if(table[i].name != kNames[i] || table[i].value != (int)i)
         {
@@ -278,6 +283,78 @@ int main()
     }
 
     /*---------------------------------------------------------*\
+    | 2b. R-11 compiled loop (the packet 4001 path): a loop     |
+    |     rebuilt from engine-rendered frames is admitted as    |
+    |     one multi-frame upload in mode 11; a short frame      |
+    |     buffer and a loop for the wrong LED count are refused |
+    |     before the service sees them.                         |
+    \*---------------------------------------------------------*/
+    {
+        const size_t leds = (size_t)3 * info.leds_per_fan;
+        std::vector<uint8_t> frames(2 * leds * 3, 0);
+        for(size_t i = 0; i < leds; ++i)
+        {
+            frames[i * 3] = 0xFF;                    /* frame 0: red  */
+            frames[(leds + i) * 3 + 2] = 0xFF;       /* frame 1: blue */
+        }
+        bool threw = false;
+        try
+        {
+            (void)LoopFromFrames(std::vector<uint8_t>(frames.begin(), frames.end() - 3),
+                                 leds, 2, 2000, 0);
+        }
+        catch(const std::invalid_argument&)
+        {
+            threw = true;
+        }
+        if(!threw)
+        {
+            std::puts("FAIL: LoopFromFrames accepted a short frame buffer");
+            return 1;
+        }
+        std::string err;
+        PlaybackLoop wrong = LoopFromFrames(std::vector<uint8_t>(2 * 3 * 3, 0x10),
+                                            3, 2, 2000, 0);
+        if(rgb->SetCompiledLoop(std::move(wrong), err) || err.empty())
+        {
+            std::puts("FAIL: a compiled loop for the wrong LED count was accepted");
+            return 1;
+        }
+        PlaybackLoop good = LoopFromFrames(frames, leds, 2, 2000, 0);
+        if(good.frame_count != 2 || good.compressed.empty())
+        {
+            std::puts("FAIL: LoopFromFrames did not build a 2-frame loop");
+            return 1;
+        }
+        err.clear();
+        if(!rgb->SetCompiledLoop(std::move(good), err))
+        {
+            std::printf("FAIL: compiled loop refused: %s\n", err.c_str());
+            return 1;
+        }
+        bool admitted = false;
+        for(int attempt = 0; attempt < 5000 && !admitted; ++attempt)
+        {
+            service.StepAll();
+            admitted = service.GetStatus(mac, status)
+                    && status.frame_count == 2
+                    && status.effect_id != previous_id;
+            if(!admitted)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        if(!admitted || rgb->GetActiveMode() != 11)
+        {
+            std::printf("FAIL: compiled loop not admitted (frames %u, mode %d, "
+                        "status '%s')\n", (unsigned)status.frame_count,
+                        rgb->GetActiveMode(), ctrl->GetStatus().c_str());
+            return 1;
+        }
+        previous_id = status.effect_id;
+    }
+
+    /*---------------------------------------------------------*\
     | SetActiveMode(0..4) still works after the playback sweep   |
     | — the Direct path keeps the service responsive.            |
     \*---------------------------------------------------------*/
@@ -326,7 +403,7 @@ int main()
         }
     }
 
-    std::puts("mode table: 11 modes, uploads admitted for playback modes 5-10, "
-              "Direct admitted after rebuild");
+    std::puts("mode table: 12 modes, uploads admitted for playback modes 5-10 "
+              "and a compiled loop, Direct admitted after rebuild");
     return 0;
 }

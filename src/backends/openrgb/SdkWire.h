@@ -65,6 +65,13 @@ constexpr uint32_t kPktSaveMode          = 1102; /* RGBCONTROLLER_SAVEMODE    */
    <= 4 — the client must treat a reply timeout as
    "unsupported", never as a broken connection. */
 constexpr uint32_t kPktLianLiWirelessStatus = 4000;
+/* R-11 compiled loop upload (fork extension): controller-
+   scoped, fire-and-forget like UPDATEMODE — the backend
+   selects its "Compiled loop" mode on success, which the
+   playback acknowledgement reads back. A backend without the
+   extension does not offer that mode, so the engine never
+   sends this packet to it. */
+constexpr uint32_t kPktLianLiWirelessUploadLoop = 4001;
 
 struct PacketHeader
 {
@@ -111,6 +118,15 @@ private:
 /* Serialize one packet (header + body). */
 std::vector<uint8_t> EncodePacket(uint32_t dev_id, uint32_t pkt_id,
                                   const std::vector<uint8_t>& body);
+
+/* Packet 4001 body: u16 frame_count, u16 interval_ticks,
+   u8 interval_fraction, u8[3] reserved, u32 led_count, then
+   the frame-major RGB bytes (frame_count * led_count * 3). */
+std::vector<uint8_t> EncodeUploadLoop(uint16_t frame_count,
+                                      uint16_t interval_ticks,
+                                      uint8_t  interval_fraction,
+                                      uint32_t led_count,
+                                      const std::vector<uint8_t>& rgb);
 
 /*---------------------------------------------------------*\
 ||| Parsed controller description (protocol <= 4 fields     ||

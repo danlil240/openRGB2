@@ -142,6 +142,24 @@ public:
         std::function<bool(const DeviceKey&,
                            Clock::duration)>             wait_idle;
 
+        /* R-11 compiled looks. compile_loop renders one
+           seamless cycle of the scene's look for the wireless
+           group (its LED order, `cycle_s` long; 0 = still)
+           through the same evaluator + mapper live output
+           uses, and builds the loop (shrinking to the 12 KiB
+           upload limit). upload_loop sends it (SDK packet
+           4001). Either absent => compiled looks are refused
+           honestly. compile_loop may be slow (tens of ms):
+           never called under the mutex. */
+        std::function<bool(const studio::SceneDocument&,
+                           const DeviceSnapshot& wireless,
+                           double cycle_s,
+                           LianLiWireless::PlaybackLoop& out,
+                           std::string& err)>            compile_loop;
+        std::function<bool(const DeviceKey&,
+                           const LianLiWireless::PlaybackLoop&,
+                           std::string& err)>            upload_loop;
+
         /* Optional validated wireless-clock source. Absent =>
            sync honestly Unknown/Stale; wired devices still run
            on the local-timeline fallback. */
@@ -403,6 +421,17 @@ public:
     \*---------------------------------------------------------*/
     size_t RestoreSceneModes(const std::vector<PersistedSceneMode>& modes);
 
+    /*---------------------------------------------------------*\
+    || R-11 compiled looks: while a compiled loop plays on the ||
+    || fans, wired devices keep the LIVE evaluator (it is the   ||
+    || same look) and the scene worker asks here for the scene ||
+    || time — the fans' loop position (validated clock when    ||
+    || Healthy, else the local timeline since activation)      ||
+    || times the cycle. nullopt = use the worker's own clock.  ||
+    \*---------------------------------------------------------*/
+    std::optional<double> CompiledSceneTime(TimePoint now) const;
+    bool                  CompiledActive() const;
+
     /* Test introspection. */
     size_t                   PersistedScenes() const;
 
@@ -502,6 +531,16 @@ private:
     uint32_t           wireless_leds_   = 0;
     LianLiWireless::PlaybackPreset preset_ =
         LianLiWireless::PlaybackPreset::SpectrumCycle;
+    /* R-11: the owned upload is a compiled look, identified by
+       a hash of the document parts that shape the loop; the
+       loop itself stays for resume (re-upload) and the pause
+       hold frame. */
+    bool               compiled_        = false;
+    uint64_t           compiled_hash_   = 0;
+    /* The look's own cycle T the frames were rendered over
+       (geometry_.cycle_s is the firmware's quantized cycle). */
+    double             compiled_look_cycle_s_ = 0.0;
+    std::shared_ptr<const LianLiWireless::PlaybackLoop> compiled_loop_;
     PlaybackParams     params_;
     PlaybackLoopGeometry geometry_;
 

@@ -2,6 +2,34 @@
 
 Status: steps 1–3 implemented on `feat/r-11-look-period-measurement` (not merged); steps 4–8 wait for Daniel's decisions — see docs/benchmarks/loop-size.md · Size: L · Source: audit 2026-11-28 R-11
 
+**Revived for single repeating looks (2026-11-30, `feat/r-11-compiled-wave`).**
+Steps 4–8 were waived on `main` on 2026-11-29 (`49aa1d9`). Daniel asked for a
+directional wave in Animation playback on 2026-11-30, so steps 4–6 and 8 are
+now implemented without speed snapping:
+
+- **Classifier.** Any look that `AnalyzeLookPeriod` finds a cycle for (≤ 20 s,
+  no snapping) offers Animation playback; other looks show the analyser's
+  reason. A workspace scene names its look, so the engine classifies the
+  prepared layers (`EngineService::PlaybackView`).
+- **Compile.** `CompileLookLoop` (`src/engine/CompiledLook.cpp`) renders one
+  cycle through the live evaluator and a private `DeviceMapper`.
+- **Upload.** SDK packet 4001 carries the raw frames. The backend recompresses
+  them (`LoopFromFrames`) and selects its new "Compiled loop" mode.
+- **Wired devices.** They stay on the live evaluator, with the scene time taken
+  from the fans' loop position (`PlaybackController::CompiledSceneTime`).
+- **Differences from the design below.** The packet carries raw frames, not
+  compressed bytes. There is no support probe; the engine checks that the
+  group offers the "Compiled loop" mode. There is no 500 ms debounce: an edit
+  re-uploads when the scene is applied.
+- **Hardware check (step 8).** On Daniel's 3-fan SL V3 group, a one-layer
+  rising wave (1 m wavelength, 3.33 s cycle) played from the fans' own loop,
+  and the wired devices followed it with sync Healthy. A 0.3 m wavelength
+  compiled to 85 frames at 42.5 fps because of the 12 KiB limit. Physical fps
+  was not measured.
+- **Not done.** Step 7 (selector text and Diagnostics fields). The packet 4001
+  handler in `NetworkServer.cpp` has no automated test. After a restart,
+  playback falls back to Live when the fans are detected late.
+
 ## Goal
 
 Any look that depends only on time can be selected in **Animation

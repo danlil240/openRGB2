@@ -11,6 +11,7 @@
 #include "EngineHost.h"
 
 #include "SceneLoader.h"
+#include "CompiledLook.h"
 
 #include "WinReactiveInputs.h"
 #include "WinUserActivity.h"
@@ -809,6 +810,49 @@ PlaybackController::Deps EngineHost::BuildPlaybackDeps()
        predicate so the dep needs no key plumbing. A stock
        backend (no packet 4000) answers false cleanly — sync
        reports honest Unknown/Stale. */
+    /* R-11 compiled looks: render the worker's newest prepared
+       scene for the group through a private mapper, then hand
+       the frames to the backend (packet 4001). */
+    pdeps.compile_loop =
+        [this](const studio::SceneDocument&, const DeviceSnapshot& group,
+               double cycle_s, LianLiWireless::PlaybackLoop& out,
+               std::string& derr)
+        {
+            if(!sdk_)
+            {
+                derr = "no SDK transport configured";
+                return false;
+            }
+            return CompileLookLoop(engine_.Worker().LatestPreparedScene(),
+                                   sdk_->Snapshots(), group, cycle_s,
+                                   out, derr);
+        };
+    pdeps.upload_loop =
+        [this](const DeviceKey& k, const LianLiWireless::PlaybackLoop& loop,
+               std::string& derr)
+        {
+            if(!sdk_)
+            {
+                derr = "no SDK transport configured";
+                return false;
+            }
+            if(loop.frame_count == 0 || loop.rgb.empty())
+            {
+                derr = "empty compiled loop";
+                return false;
+            }
+            const uint32_t leds = (uint32_t)(loop.rgb.size() / 3 /
+                                             loop.frame_count);
+            if(!sdk_->UploadLoop(k, loop.frame_count,
+                                 loop.timing.interval_ticks,
+                                 loop.timing.interval_fraction,
+                                 leds, loop.rgb))
+            {
+                derr = sdk_->LastError();
+                return false;
+            }
+            return true;
+        };
     pdeps.clock_sample =
         [this](PlaybackClockSnapshot& out)
         {
@@ -1296,6 +1340,10 @@ bool EngineHost::Start(std::string& err)
        empty); the next tick evaluates normally. */
     engine_.Worker().SetEvaluateGate(
         [this]() { return playback_->PlaybackOwnsWired(); });
+    /* R-11: a playing compiled loop drives the scene clock so
+       wired devices show the look in step with the fans. */
+    engine_.Worker().SetSceneTimeSource(
+        [this](TimePoint now) { return playback_->CompiledSceneTime(now); });
     /* R-1: the runtime master scale — the mapper multiplies the
        arbitrated OutputControl scale into every live write, so a
        tray brightness/Off change lands on the next tick without
@@ -1312,6 +1360,14 @@ bool EngineHost::Start(std::string& err)
                 {
                     if(owns &&
                        !playback_->OwnsGroup(frame.controller))
+                    {
+                        continue;
+                    }
+                    /* R-11: a compiled loop owns the fans while
+                       wired devices stay live — the group's own
+                       mapped frame would only be refused by its
+                       suppressed lane. */
+                    if(!owns && playback_->OwnsGroup(frame.controller))
                     {
                         continue;
                     }

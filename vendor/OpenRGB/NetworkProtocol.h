@@ -215,6 +215,19 @@ enum
     | range; upstream ids stay below 2000.                      |
     \*---------------------------------------------------------*/
     NET_PACKET_ID_LIANLI_WIRELESS_STATUS            = 4000, /* LianLiWireless::CollectStatusJson()            */
+    /*---------------------------------------------------------*\
+    | R-11 compiled loop upload (openrgb2): the engine renders  |
+    | one seamless cycle of a scene look for a wireless group   |
+    | and sends the raw frames; the backend recompresses them   |
+    | with the shared codec, validates the firmware limits and  |
+    | selects the "Compiled loop" mode. Body (little-endian):   |
+    |   u16 frame_count, u16 interval_ticks,                    |
+    |   u8 interval_fraction, u8[3] reserved, u32 led_count,    |
+    |   then frame_count * led_count * 3 bytes RGB, frame-major |
+    | Controller-scoped (pkt_dev_id), serialized on the         |
+    | controller's packet thread like UPDATEMODE.               |
+    \*---------------------------------------------------------*/
+    NET_PACKET_ID_LIANLI_WIRELESS_UPLOAD_LOOP       = 4001,
 };
 
 std::string GetHostname();

@@ -93,6 +93,35 @@ namespace LianLiWireless
         throw std::runtime_error("playback loop exceeds compressed upload limit");
     }
 
+    PlaybackLoop LoopFromFrames(std::vector<uint8_t> rgb, size_t led_count,
+                                uint16_t frame_count, uint16_t interval_ticks,
+                                uint8_t interval_fraction)
+    {
+        const uint64_t units = (uint64_t)interval_ticks * 100 + interval_fraction;
+        if(led_count == 0 || led_count > MAX_LED_COUNT
+           || frame_count == 0 || frame_count > MAX_FRAME_COUNT
+           || interval_fraction > 99
+           || (frame_count > 1 && (units < 100 || units > 6553599))
+           || rgb.size() != (size_t)frame_count * led_count * 3)
+        {
+            throw std::invalid_argument("compiled loop layout or interval out of range");
+        }
+
+        PlaybackLoop loop;
+        loop.rgb = std::move(rgb);
+        loop.frame_count = frame_count;
+        loop.timing.interval_ticks = interval_ticks;
+        loop.timing.interval_fraction = interval_fraction;
+        loop.effective_cycle_ms = frame_count * (double)units / 160.0;
+        loop.nominal_fps = units > 0 ? 160000.0 / (double)units : 0.0;
+        Compress(loop);
+        if(loop.compressed.size() > MAX_COMPRESSED_BYTES)
+        {
+            throw std::runtime_error("playback loop exceeds compressed upload limit");
+        }
+        return loop;
+    }
+
     static LoopRenderer PresetRenderer(const PlaybackRequest& request)
     {
         // Captures the request by value: the renderer outlives no call.

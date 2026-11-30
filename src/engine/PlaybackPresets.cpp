@@ -8,6 +8,7 @@
 
 #include "LianLiWirelessEffects.h"
 #include "effects/Presets.h"    /* studio::FindPreset — reactive needs */
+#include "playback/LookPeriod.h"  /* R-11 compiled looks              */
 
 #include <algorithm>
 #include <cctype>
@@ -166,6 +167,38 @@ bool IsPlaybackPresetName(const std::string& name)
 ||| Scene capability classification                         |
 |\*---------------------------------------------------------*/
 
+/* R-11 compiled looks: the inline layer stack is uploadable
+   when LookPeriod finds a seamless cycle (<= 20 s, no
+   snapping) — reactive and noise layers are refused there
+   with their own reason. Live effects stay available. */
+static void ClassifyCompiledLook(const studio::SceneDocument& doc,
+                                 ScenePlaybackCaps& out)
+{
+    const studio::LookPeriod period =
+        studio::AnalyzeLookPeriod(doc.effect.layers, doc);
+    bool drives = false;
+    for(const studio::LayerPeriod& lp : period.layers)
+    {
+        drives = drives || lp.motion != studio::LayerMotion::Unused;
+    }
+    if(!drives)
+    {
+        out.reason = "the look drives no device in the scene, so it "
+                     "stays a live effect";
+        return;
+    }
+    if(!period.compilable)
+    {
+        out.reason = period.reason.empty()
+            ? "the look does not repeat, so it cannot loop on the fans"
+            : period.reason;
+        return;
+    }
+    out.caps.animation_playback = true;
+    out.compiled                = true;
+    out.compiled_cycle_s        = period.is_static ? 0.0 : period.cycle_s;
+}
+
 ScenePlaybackCaps ClassifyScenePlayback(const studio::SceneDocument* doc)
 {
     ScenePlaybackCaps out;
@@ -208,11 +241,14 @@ ScenePlaybackCaps ClassifyScenePlayback(const studio::SceneDocument* doc)
                 return out;
             }
         }
-        /* Arbitrary inline-layer scenes (and empty scenes) are
-           live-only — they cannot be an uploaded loop. */
-        out.reason = doc->effect.layers.empty()
-            ? "scene has no playback-capable preset"
-            : "arbitrary layered scenes stay live effects";
+        if(doc->effect.layers.empty())
+        {
+            out.reason = "scene has no playback-capable preset";
+            return out;
+        }
+        /* R-11: an inline look that repeats compiles into an
+           uploaded loop. */
+        ClassifyCompiledLook(*doc, out);
         return out;
     }
     LianLiWireless::PlaybackPreset p;
@@ -238,6 +274,14 @@ ScenePlaybackCaps ClassifyScenePlayback(const studio::SceneDocument* doc)
                 "' only runs as an uploaded animation — live "
                 "effects need a live preset";
         }
+        return out;
+    }
+    /* Inline layers win over a named live preset at apply
+       (EngineService::ApplySceneDocument), so they are what
+       a compiled loop would render (R-11). */
+    if(!doc->effect.layers.empty())
+    {
+        ClassifyCompiledLook(*doc, out);
         return out;
     }
     /* A named preset that is not one of the uploaded

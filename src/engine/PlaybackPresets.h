@@ -142,9 +142,20 @@ struct ScenePlaybackCaps
     LianLiWireless::PlaybackPreset   preset =
         LianLiWireless::PlaybackPreset::SpectrumCycle;
     bool    has_preset = false;   /* scene names a playback preset */
+    /* R-11: no preset — the scene's inline look repeats every
+       compiled_cycle_s (0 = still) and compiles into an
+       uploaded loop. */
+    bool    compiled   = false;
+    double  compiled_cycle_s = 0.0;
     std::string reason;           /* why the unavailable mode is
                                      unavailable                  */
 };
+
+/* The backend's R-11 mode name (RGBController_LianLiWireless
+   LLW_MODE_COMPILED): offered only by a backend that accepts
+   SDK packet 4001, and reported active once it adopted the
+   compiled loop. */
+constexpr const char* kCompiledLoopModeName = "Compiled loop";
 
 ScenePlaybackCaps ClassifyScenePlayback(
     const studio::SceneDocument* doc);   /* nullptr -> no scene */

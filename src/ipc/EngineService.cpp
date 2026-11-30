@@ -357,7 +357,11 @@ EngineService::EngineService(Engine& engine, Deps deps,
     if(deps_.playback)
     {
         deps_.playback->SetSceneProvider(
-            [this]() { return Scene(); });
+            [this]()
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                return playback_doc_ ? playback_doc_ : scene_;
+            });
     }
 
     /* Task 4.4 review fix: `identify` exists to find hardware
@@ -738,6 +742,31 @@ bool EngineService::ApplyWorkspaceCandidate(const WorkspaceCandidate& cand,
     return ApplyPreparedScene(prepared, err);
 }
 
+/* R-11: the document the playback controller sees. A workspace
+   scene usually names its look (`effect.preset`) and carries no
+   inline layers — the runtime stack is resolved only in
+   preparation — so the controller gets a copy with the prepared
+   layers inline. Those already carry the global speed/intensity
+   (ApplyGlobalParams), so the copy's are reset to 1 (identity)
+   to keep them from folding twice. Uploaded playback presets
+   resolve to no live layers and keep the original document. */
+std::shared_ptr<const studio::SceneDocument>
+EngineService::PlaybackView(const PreparedStudioScene& prepared)
+{
+    const std::shared_ptr<const studio::SceneDocument>& doc =
+        prepared.doc;
+    if(!doc || !doc->effect.layers.empty() || prepared.layers.empty() ||
+       IsPlaybackPresetName(doc->effect.preset))
+    {
+        return doc;
+    }
+    auto view = std::make_shared<studio::SceneDocument>(*doc);
+    view->effect.layers    = prepared.layers;
+    view->effect.speed     = 1.0f;
+    view->effect.intensity = 1.0f;
+    return view;
+}
+
 bool EngineService::ApplyPreparedScene(const PreparedStudioScene& prepared,
                                        std::string& err)
 {
@@ -819,6 +848,7 @@ bool EngineService::ApplyPreparedScene(const PreparedStudioScene& prepared,
         }
         engine_.Worker().SubmitPreparedScene(prepared, revision);
         scene_ = doc;
+        playback_doc_ = PlaybackView(prepared);
     }
     /* The persisted per-scene playback selection is restored
        against the NEW document's capabilities (Task 3.6). */
@@ -838,8 +868,13 @@ bool EngineService::ApplyPreparedScene(const PreparedStudioScene& prepared,
            SET_PLAYBACK_MODE performs after every transition,
            instead of leaving subscribers to notice on the
            next diff poll. */
+        std::shared_ptr<const studio::SceneDocument> pdoc;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pdoc = playback_doc_ ? playback_doc_ : doc;
+        }
         const PlaybackController::Result pr =
-            deps_.playback->OnSceneApplied(doc);
+            deps_.playback->OnSceneApplied(pdoc);
         if(!pr.accepted)
         {
             Emit(event_kind::kPlayback, PlaybackJson());

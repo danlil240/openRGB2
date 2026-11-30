@@ -63,4 +63,15 @@ namespace LianLiWireless
 
     // Builds a complete preset loop through BuildLoopFromRenderer.
     PlaybackLoop BuildPlaybackLoop(const PlaybackRequest& request);
+
+    // R-11 compiled looks: rebuild a loop from frames another process
+    // already rendered (frame-major RGB, exactly frame_count frames of
+    // led_count LEDs) and the protocol interval it chose. Compresses
+    // with the shared codec and enforces the same limits as the
+    // builder (1..4096 frames, interval 100..6553599 units, 12 KiB
+    // compressed). Throws std::invalid_argument on a malformed layout
+    // and std::runtime_error when the payload does not fit.
+    PlaybackLoop LoopFromFrames(std::vector<uint8_t> rgb, size_t led_count,
+                                uint16_t frame_count, uint16_t interval_ticks,
+                                uint8_t interval_fraction);
 }
