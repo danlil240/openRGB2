@@ -981,6 +981,13 @@ PlaybackController::Result PlaybackController::OnSceneApplied(
                 choice.mode == PlaybackMode::AnimationPlayback;
         }
     }
+    if(fell_back)
+    {
+        /* The request above already saved Live for this scene.
+           Save the corrected choice now: a restart before the
+           next playback request must not come back with Live. */
+        FlushPersisted();
+    }
     return r;
 }
 
@@ -1845,6 +1852,7 @@ PlaybackController::RevalidateAndRestore()
     bool            suppressed;
     DeviceKey       key;
     LianLiWireless::PlaybackPreset preset;
+    bool            compiled;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if(!has_wireless_ || upload_ == UploadState::None)
@@ -1860,6 +1868,7 @@ PlaybackController::RevalidateAndRestore()
         want_control = requested_control_;
         want_params  = params_;
         preset       = preset_;
+        compiled     = compiled_;
         applied      = applied_mode_;
         upload       = upload_;
         suppressed   = suppressed_;
@@ -1922,8 +1931,20 @@ PlaybackController::RevalidateAndRestore()
     if(want_mode == PlaybackMode::AnimationPlayback &&
        want_control == PlaybackControl::Playing)
     {
-        exp = BuildExpect(PlaybackPresetSdkName(preset),
-                          preset, want_params);
+        if(compiled)
+        {
+            /* A compiled look (R-11) runs as its own backend mode,
+               and the backend reports only the mode name — the
+               same expectation the upload's acknowledgement uses.
+               Expecting the preset's name here would never match
+               and restart a loop that is still playing. */
+            exp.mode_name = kCompiledLoopModeName;
+        }
+        else
+        {
+            exp = BuildExpect(PlaybackPresetSdkName(preset),
+                              preset, want_params);
+        }
     }
     else
     {

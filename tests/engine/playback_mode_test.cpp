@@ -65,6 +65,9 @@ struct FakeBackend
     std::vector<RgbFrame>       direct;
     bool                        select_ok = true;
     bool                        custom_ok = true;
+    /* What the controller last handed to save_modes. */
+    std::vector<PersistedSceneMode> saved_modes;
+    int                         save_calls = 0;
     /* R-11 compiled looks: every compile and every upload. */
     int                         compile_calls = 0;
     std::vector<double>         compile_cycles;
@@ -176,6 +179,14 @@ struct Harness
             [this](std::string&)
             {
                 ++backend.refresh_calls;
+                return true;
+            };
+        d.save_modes =
+            [this](const std::vector<PersistedSceneMode>& modes,
+                   std::string&)
+            {
+                backend.saved_modes = modes;
+                ++backend.save_calls;
                 return true;
             };
         d.set_custom_mode =
@@ -1496,6 +1507,14 @@ static void TestCompiledLook()
     CHECK(st.effective_frame_count == 4);
     CHECK(h.ctl->CompiledActive());
 
+    /* Reconnect revalidation: the backend still reports the
+       compiled loop, so nothing is recompiled or re-uploaded. */
+    CHECK(h.ctl->RevalidateAndRestore() ==
+          PlaybackController::RevalidateResult::Consistent);
+    CHECK(h.backend.compile_calls == 1);
+    CHECK(h.backend.upload_calls == 1);
+    CHECK(h.ctl->CompiledActive());
+
     /* Wired devices stay on the live evaluator, clocked by the
        loop: the scene time is a loop position in [0, 2 s). */
     CHECK(!h.ctl->PlaybackOwnsWired());
@@ -1697,6 +1716,12 @@ static void TestChoiceSurvivesUnloopableEdit()
         h.Poll();
         CHECK(h.ctl->Status().mode == PlaybackMode::LiveEffects);
         CHECK(h.backend.upload_calls == 1);
+        /* What is saved is still Animation, so a restart before
+           the next playback request keeps the choice too. */
+        CHECK(h.backend.saved_modes.size() == 1);
+        CHECK(!h.backend.saved_modes.empty() &&
+              h.backend.saved_modes[0].mode ==
+                  PlaybackMode::AnimationPlayback);
 
         /* A timing that loops again: uploaded without a request. */
         h.scene = WaveScene(0.5f);
