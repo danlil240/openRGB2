@@ -663,6 +663,24 @@ bool WirelessRuntime::SendDesired(uint64_t now)
     if(resends >= cfg.max_resends)
     {
         Diagnostics::Get().RecordUploadFailure();
+        if(have_sighting && SightingIsOurs())
+        {
+            /*-------------------------------------------------*\
+            | The group shows no effect or one we sent: the      |
+            | upload was lost in transit, not overridden. A      |
+            | full-size playback loop (~57 RF packets) can need  |
+            | more sends than one budget (measured on hardware:  |
+            | 7 sends; a look edit then ran out and the fans     |
+            | froze until the next mode change). Pause, then     |
+            | start a new budget.                                |
+            \*-------------------------------------------------*/
+            Diagnostics::Get().Trace("upload_lost", (long long)resends,
+                                     (long long)desired->PacketCount(), 0);
+            resends        = 0;
+            next_resend_ms = now + cfg.loss_backoff_ms;
+            Enter(state, "upload not confirmed by the fans yet; retrying");
+            return false;
+        }
         wedge_cause = WedgeCause::UploadBudget;
         Enter(WirelessState::Failed, "upload retry budget exhausted");
         return false;
@@ -712,10 +730,39 @@ bool WirelessRuntime::SendDesired(uint64_t now)
     }
 
     send_failures  = 0;
+    RememberSent(desired->EffectId());
     resends++;
     next_stream_ms = now + cfg.stream_ms;
     next_resend_ms = now + cfg.resend_ms;
     return true;
+}
+
+void WirelessRuntime::RememberSent(const std::array<uint8_t, 4>& id)
+{
+    const size_t last = (sent_ids_next + sent_ids.size() - 1) % sent_ids.size();
+    if(sent_ids[last] == id)
+    {
+        return;                 /* a resend of the same upload */
+    }
+    sent_ids[sent_ids_next] = id;
+    sent_ids_next = (sent_ids_next + 1) % sent_ids.size();
+}
+
+bool WirelessRuntime::SightingIsOurs() const
+{
+    static const std::array<uint8_t, 4> none{};
+    if(latest.effect_id == none)
+    {
+        return true;
+    }
+    for(const auto& id : sent_ids)
+    {
+        if(id != none && id == latest.effect_id)
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool WirelessRuntime::SendKeepAlive(uint64_t now, bool /*initial*/)

@@ -1273,6 +1273,65 @@ static void TestUploadBudgetFailureIsReportOnly()
           "new intent recovers an upload-budget wedge");
 }
 
+/*-------------------------------------------------------------*\
+|| 14c. An upload the fans never fully received is not a       ||
+|| competing owner. A full-size playback loop (12 KiB, ~57 RF  ||
+|| packets) can need more sends than one budget allows; while  ||
+|| the group reports no effect (00000000) or one we sent, the  ||
+|| runtime keeps retrying after a pause instead of parking the ||
+|| group until new intent (the fans froze after a look edit).  ||
+\*-------------------------------------------------------------*/
+static void RunLostUploadCase(bool show_previous)
+{
+    FakeClock clk; FakeLink link;
+    clk.now = 5000000;
+    WirelessRuntime rt(link, clk);
+    rt.SetTarget(MAC_TARGET, 3);
+
+    static const uint8_t none[4] = { 0, 0, 0, 0 };
+    const uint8_t* shown = none;
+    std::shared_ptr<RgbUpload> prev;
+    if(show_previous)
+    {
+        prev = std::make_shared<RgbUpload>(MakeUpload(0x11));
+        rt.SetDesired(prev);
+        link.poll_fn = [&] { return MakeDiscovery(MAC_TARGET, MAC_MASTER,
+            link.rgb_sends > 0 ? prev->EffectId().data() : nullptr); };
+        RunUntil(rt, clk, [&] { return rt.Confirmed(); }, 5000);
+        CHECK(rt.Confirmed(), "previous upload confirmed first");
+        shown = prev->EffectId().data();
+    }
+
+    auto up = std::make_shared<RgbUpload>(MakeUpload(0x22));
+    rt.SetDesired(up);
+    /* Each send is 3 RGB chunk writes (header twice + 1 data
+       packet); the fans take the upload only on the 12th send,
+       past the 8-send budget. */
+    const int rgb_base  = link.rgb_sends;
+    const int ack_after = rgb_base + 3 * 11;
+    link.poll_fn = [&] {
+        return MakeDiscovery(MAC_TARGET, MAC_MASTER,
+            link.rgb_sends > ack_after ? up->EffectId().data() : shown);
+    };
+    bool failed = false;
+    RunUntil(rt, clk, [&] {
+        failed = failed || rt.State() == WirelessState::Failed;
+        return failed || rt.Confirmed();
+    }, 120000);
+    CHECK(!failed, show_previous
+        ? "an upload lost while the fans show our previous effect never parks the group"
+        : "an upload lost while the fans show no effect never parks the group");
+    CHECK(rt.Confirmed(), show_previous
+        ? "the lost upload lands on a later retry (previous effect shown)"
+        : "the lost upload lands on a later retry (no effect shown)");
+}
+
+static void TestLostUploadKeepsRetrying()
+{
+    RunLostUploadCase(false);
+    RunLostUploadCase(true);
+}
+
 static void TestLayoutTimedRearmBackoff()
 {
     FakeClock clk; FakeLink link;
@@ -1720,6 +1779,7 @@ int main()
     TestForeignSightingsMustBeConsecutive();
     TestIncompleteRecordFieldsAreMisses();
     TestUploadBudgetFailureIsReportOnly();
+    TestLostUploadKeepsRetrying();
     TestLayoutTimedRearmBackoff();
     TestRearmBackoffResetsOnlyAfterSustainedHolding();
     TestChangedTransmitterNeedsIntent();

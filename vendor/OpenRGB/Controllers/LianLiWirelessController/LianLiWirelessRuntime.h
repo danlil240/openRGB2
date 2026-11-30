@@ -15,6 +15,7 @@
 #pragma once
 
 #include "LianLiWirelessProtocol.h"
+#include <array>
 #include <memory>
 #include <string>
 
@@ -101,6 +102,9 @@ namespace LianLiWireless
         uint32_t drift_debounce   = 3;      /* consecutive mismatches -> resend */
         uint32_t max_send_failures = 5;     /* transport failures -> Failed  */
         uint32_t max_resends      = 8;      /* per-upload resend budget      */
+        /* Pause before a new budget when the budget ran out on an
+           upload the fans never fully received (see SendDesired). */
+        uint64_t loss_backoff_ms  = 3000;
         uint64_t reconnect_ms     = 3000;   /* delay between transport retry batches */
         uint64_t rearm_ms         = 30000;  /* first timed re-arm of a terminal wedge */
         uint64_t rearm_max_ms     = 240000; /* timed re-arm backoff ceiling          */
@@ -121,7 +125,8 @@ namespace LianLiWireless
         None,
         GroupMaster,            /* group reports a different master       */
         Layout,                 /* fan count / motherboard RGB sync       */
-        UploadBudget,           /* upload never confirmed (other owner)   */
+        UploadBudget,           /* upload never confirmed: the group shows
+                                   an effect we did not send (other owner) */
         TransmitterIdentity,    /* local transmitter MAC changed          */
     };
 
@@ -251,5 +256,13 @@ namespace LianLiWireless
            Boot adopts the transmitter present then. */
         bool                 adopt_on_boot = false;
         bool                 adopted_pending = false;
+
+        /* Effect ids this runtime sent most recently. A sighting that
+           shows one of them, or no effect at all, means our upload was
+           lost on the way, not that another owner replaced it. */
+        std::array<std::array<uint8_t, 4>, 16> sent_ids{};
+        size_t               sent_ids_next = 0;
+        void RememberSent(const std::array<uint8_t, 4>& id);
+        bool SightingIsOurs() const;
     };
 }
