@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -37,19 +38,50 @@ static int failures = 0;
 
 static std::string g_helper;
 
+/* The last helper run, for ReportRun: its exit code and what it
+   wrote to stderr (the handler names the step that failed). */
+static DWORD    g_last_code = 0;
+static fs::path g_stderr;
+
+static void ReportRun(const char* mode)
+{
+    std::ifstream f(g_stderr, std::ios::binary);
+    const std::string text((std::istreambuf_iterator<char>(f)),
+                           std::istreambuf_iterator<char>());
+    std::printf("  (%s helper: exit 0x%08lX, stderr: %s)\n", mode,
+                (unsigned long)g_last_code,
+                text.empty() ? "<empty>" : text.c_str());
+}
+
 static DWORD RunHelper(const fs::path& dir, const std::string& mode)
 {
+    g_last_code = 0xFFFFFFFFu;
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength        = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE errf = CreateFileW(g_stderr.c_str(), GENERIC_WRITE,
+                              FILE_SHARE_READ, &sa, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if(errf == INVALID_HANDLE_VALUE)
+    {
+        std::printf("stderr file failed: %lu\n", GetLastError());
+        return 0xFFFFFFFFu;
+    }
     std::wstring cmd = L"\"" + fs::path(g_helper).wstring() + L"\"" +
         L" --crash-dir \"" + dir.wstring() + L"\"" +
         L" --tag crash_dump_helper --crash-for-test " +
         fs::path(mode).wstring();
     STARTUPINFOW si{};
-    si.cb = sizeof(si);
+    si.cb         = sizeof(si);
+    si.dwFlags    = STARTF_USESTDHANDLES;
+    si.hStdOutput = errf;
+    si.hStdError  = errf;
     PROCESS_INFORMATION pi{};
-    if(!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+    if(!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE,
                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
     {
         std::printf("CreateProcess failed: %lu\n", GetLastError());
+        CloseHandle(errf);
         return 0xFFFFFFFFu;
     }
     WaitForSingleObject(pi.hProcess, 60000);
@@ -57,6 +89,8 @@ static DWORD RunHelper(const fs::path& dir, const std::string& mode)
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    CloseHandle(errf);
+    g_last_code = code;
     return code;
 }
 
@@ -116,6 +150,11 @@ int main(int argc, char** argv)
     const fs::path root = fs::temp_directory_path() /
         ("openrgb2-crash-dump-test-" +
          std::to_string(GetCurrentProcessId()));
+    {
+        std::error_code ec;
+        fs::create_directories(root, ec);
+    }
+    g_stderr = root / "helper-stderr.txt";
 
     /*---- file name shape ------------------------------------*/
     {
@@ -169,6 +208,7 @@ int main(int argc, char** argv)
         for(const auto& p : dumps)
             if(IsMinidump(p)) ++real;
         CHECK(real == 1);
+        if(real != 1) ReportRun("av");
         CHECK(fs::exists(d / "openrgb2-ui-20200101T000000Z-1.dmp"));
     }
 
@@ -179,6 +219,7 @@ int main(int argc, char** argv)
         CHECK(code == (DWORD)EXCEPTION_STACK_OVERFLOW);
         const auto dumps = Dumps(d, "crash_dump_helper");
         CHECK(dumps.size() == 1);
+        if(dumps.size() != 1) ReportRun("stack");
         CHECK(!dumps.empty() && IsMinidump(dumps[0]));
     }
 
@@ -189,6 +230,7 @@ int main(int argc, char** argv)
         CHECK(code != 0);
         const auto dumps = Dumps(d, "crash_dump_helper");
         CHECK(dumps.size() == 1);
+        if(dumps.size() != 1) ReportRun("abort");
         CHECK(!dumps.empty() && IsMinidump(dumps[0]));
     }
 

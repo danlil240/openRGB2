@@ -134,6 +134,25 @@ WriterArgs g_writer;
 
 constexpr DWORD kAbortException = 0xE0524941u;   /* 'R9' 'A' */
 
+/* A dump that could not be written says why on stderr. Stack
+   buffer + WriteFile only: the CRT streams may be what broke. */
+void ReportDumpFailure(const char* what, DWORD error)
+{
+    char line[160];
+    const int n = std::snprintf(line, sizeof(line),
+        "crash dump failed: %s, error 0x%08lX\r\n", what,
+        (unsigned long)error);
+    const HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+    if(n > 0 && h != nullptr && h != INVALID_HANDLE_VALUE)
+    {
+        DWORD written = 0;
+        WriteFile(h, line,
+                  (DWORD)((size_t)n < sizeof(line) ? (size_t)n
+                                                   : sizeof(line) - 1),
+                  &written, nullptr);
+    }
+}
+
 DWORD WINAPI WriterThread(LPVOID)
 {
     SYSTEMTIME st;
@@ -147,12 +166,14 @@ DWORD WINAPI WriterThread(LPVOID)
         (unsigned long)GetCurrentProcessId());
     if(n <= 0)
     {
+        ReportDumpFailure("path too long", 0);
         return 1;
     }
     HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, nullptr,
                            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if(f == INVALID_HANDLE_VALUE)
     {
+        ReportDumpFailure("CreateFile", GetLastError());
         return 2;
     }
     MINIDUMP_EXCEPTION_INFORMATION mei{};
@@ -165,11 +186,14 @@ DWORD WINAPI WriterThread(LPVOID)
     const BOOL ok = MiniDumpWriteDump(GetCurrentProcess(),
         GetCurrentProcessId(), f, type,
         g_writer.ep ? &mei : nullptr, nullptr, nullptr);
+    /* MiniDumpWriteDump sets an HRESULT here. */
+    const DWORD dump_error = ok ? 0 : GetLastError();
     FlushFileBuffers(f);
     CloseHandle(f);
     if(!ok)
     {
         DeleteFileW(path);
+        ReportDumpFailure("MiniDumpWriteDump", dump_error);
         return 3;
     }
     return 0;
@@ -191,8 +215,15 @@ LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep)
                             0, nullptr);
     if(t != nullptr)
     {
-        WaitForSingleObject(t, 60000);
+        if(WaitForSingleObject(t, 60000) != WAIT_OBJECT_0)
+        {
+            ReportDumpFailure("writer thread did not finish", 0);
+        }
         CloseHandle(t);
+    }
+    else
+    {
+        ReportDumpFailure("CreateThread", GetLastError());
     }
     /* End the process with the exception code: no WER dialog
        and no WerFault delay, so the supervisor sees the exit
