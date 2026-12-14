@@ -43,6 +43,7 @@
 #include "presets/EffectRegistry.h"
 
 #include "fake_ipc_channel.h"
+#include "ipc_poll_pace.h"
 
 #include <algorithm>
 #include <atomic>
@@ -197,7 +198,9 @@ static void WsSend(TestClient& c, uint32_t& seq, const json& body)
 }
 
 /* Read until the reply for `id` arrives; EVENTs are collected
-   in `events` when given. Returns the reply message. */
+   in `events` when given. Returns the reply message. Gives up
+   early once the server closed the session and everything it
+   wrote has been read. */
 static bool RecvReply(TestClient& c, uint32_t id, Message& out,
                       std::vector<json>* events = nullptr,
                       uint32_t timeout_ms = 8000)
@@ -209,6 +212,17 @@ static bool RecvReply(TestClient& c, uint32_t id, Message& out,
         Message m;
         if(!c.RecvMsg(m, 1000))
         {
+            bool closed = false;
+            {
+                std::lock_guard<std::mutex> lock(c.State()->m);
+                closed = c.State()->server_closed;
+            }
+            if(closed)
+            {
+                std::printf("  (request %u: session closed by the "
+                            "server)\n", id);
+                return false;
+            }
             continue;
         }
         if(m.type == MsgType::Event)
@@ -274,7 +288,9 @@ static json WsCallErr(TestClient& c, uint32_t& seq,
 /* Poll job_status until the job reaches a terminal state;
    returns the last status body. EVENTs arriving mid-poll are
    collected into `events` when given — never dropped, so the
-   completion event can't be lost to polling. */
+   completion event can't be lost to polling. A lost or refused
+   poll (rate_limited, closed session) ends the wait at once:
+   no later poll can succeed. */
 static json WaitJob(TestClient& c, uint32_t& seq, uint64_t job_id,
                     uint32_t timeout_ms = 10000,
                     std::vector<json>* events = nullptr)
@@ -294,7 +310,15 @@ static json WaitJob(TestClient& c, uint32_t& seq, uint64_t job_id,
         {
             return r;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if(st.empty())
+        {
+            std::printf("FAIL: job %llu poll failed: %s\n",
+                        (unsigned long long)job_id,
+                        r.dump().c_str());
+            ++checks; ++failures;
+            return r;
+        }
+        std::this_thread::sleep_for(kIpcPollPace);
     }
     std::printf("FAIL: job %llu never reached a terminal state\n",
                 (unsigned long long)job_id);
@@ -2040,8 +2064,7 @@ int main()
             }
             else
             {
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(kIpcPollPace);
             }
         }
         CHECK(active);
@@ -2091,8 +2114,7 @@ int main()
             shown = s.value("last_shown", -2) == 2;
             if(!shown)
             {
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds(2));
+                std::this_thread::sleep_for(kIpcPollPace);
             }
         }
         CHECK(shown);

@@ -21,6 +21,7 @@
 #include "NamedPipe.h"
 
 #include "fake_ipc_channel.h"
+#include "ipc_poll_pace.h"
 
 #include <atomic>
 #include <chrono>
@@ -1812,11 +1813,20 @@ int main()
                                    5000, e2) != IpcIoResult::Ok ||
                        rd2.Read(m2, 5000, det2) != ReadResult::Ok)
                     {
+                        std::printf("  (noise session: send \"%s\" "
+                                    "read \"%s\")\n",
+                                    e2.c_str(), det2.c_str());
                         ++noise_bad;
                         break;
                     }
-                    std::this_thread::sleep_for(
-                        std::chrono::milliseconds(5));
+                    if(m2.type != MsgType::Pong)
+                    {
+                        std::printf("  (noise session: no PONG: %s)\n",
+                                    m2.body_raw.c_str());
+                        ++noise_bad;
+                        break;
+                    }
+                    std::this_thread::sleep_for(kIpcPollPace);
                 }
                 c2->Close();
             });

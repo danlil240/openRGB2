@@ -57,6 +57,7 @@
 #include "SdkWire.h"
 
 #include "../sdk/fake_sdk_server.h"
+#include "ipc_poll_pace.h"
 
 #include "IpcProtocol.h"
 #include "NamedPipe.h"
@@ -290,7 +291,9 @@ struct UiClient
         return Call(ipc::MsgType::WorkspaceCommand, body, events);
     }
 
-    /* Poll job_status to a terminal state. */
+    /* Poll job_status to a terminal state. An error reply or a
+       dead channel ends the wait at once: no later poll can
+       succeed, and the first error is the one that explains it. */
     json WaitJob(uint64_t job_id, uint32_t timeout_ms = 20000,
                  std::vector<json>* events = nullptr)
     {
@@ -309,8 +312,14 @@ struct UiClient
             {
                 return last;
             }
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(5));
+            if(last.value("_error", false))
+            {
+                std::printf("  (job %llu poll failed: %s)\n",
+                            (unsigned long long)job_id,
+                            last.dump().c_str());
+                return last;
+            }
+            std::this_thread::sleep_for(ipc_test::kIpcPollPace);
         }
         std::printf("  (job %llu never terminated: %s)\n",
                     (unsigned long long)job_id,
